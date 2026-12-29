@@ -1,112 +1,144 @@
-<h1 align="center">🚀 create-todo-vue</h1>
+<h1 align="center">
+<picture>
+  <source media="(max-width: 540px)" srcset="./.github/media/cover-small.png">
+  <img width="100%" src="./.github/media/cover.png" alt="create-todo-vue · HuberyYang Studio">
+</picture>
+</h1>
 
-<div align="center">
-  <a href="https://www.npmjs.com/package/@huberyyang/create-todo-vue"><img src="https://img.shields.io/npm/v/@huberyyang/create-todo-vue?style=flat-square&label=%20&color=%23000" alt="npm version"></a>
-  <a href="https://github.com/HuberyYang-Space/create-todo-vue/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/HuberyYang-Space/create-todo-vue/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status"/></a>
-  <a href="https://github.com/HuberyYang-Space/create-todo-vue"><img src="https://img.shields.io/static/v1?label=%F0%9F%8C%9F&message=If%20Useful&style=flat-square&color=BC4E99" alt="star badge"/></a>
-  <a href="https://opensource.org/license/MIT"><img src="https://img.shields.io/npm/l/@huberyyang/create-todo-vue?style=flat-square" alt="license"/></a>
-</div>
+<p align="center">Create a Vue, Lit or vanilla JavaScript project, with or without TypeScript.</p>
 
-<div align="center">
-  <img src="https://raw.githubusercontent.com/HuberyYang-Space/create-todo-vue/main/.github/assets/demo.gif" alt="终端演示：交互式创建一个 vue-ts 项目" width="860">
-</div>
+<p align="center"><strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>　　<strong><a href="#templates">Templates</a></strong> · <a href="#terminal-demo">Demo</a> · <a href="#options">Options</a> · <a href="https://www.npmjs.com/package/@huberyyang/create-todo-vue">npm</a></p>
 
-### 💡 说明 (Features)
+<p align="center"><a href="https://www.npmjs.com/package/@huberyyang/create-todo-vue"><img alt="npm version" src="https://img.shields.io/npm/v/@huberyyang/create-todo-vue"></a> <a href="./package.json"><img alt="Node range" src="https://img.shields.io/node/v/@huberyyang/create-todo-vue"></a> <a href="https://github.com/HuberyYang-Studio/create-todo-vue/actions/workflows/ci.yml"><img alt="CI · dev" src="https://github.com/HuberyYang-Studio/create-todo-vue/actions/workflows/ci.yml/badge.svg?branch=dev"></a> <a href="./LICENSE"><img alt="License · MIT" src="https://img.shields.io/badge/license-MIT-c89627?style=flat"></a></p>
 
-使用自定义模板快速创建最新的vue项目
-
-内置模板生成完成后会自动执行一次 `git init`，直接就是一个干净的 git 工作区（不暂存、不提交，
-第一个 commit 长什么样由你决定）。如果目标位置已经在某个 git 仓库里，则**跳过**这一步并给出提示——
-在已有仓库里再建一个嵌套仓库几乎从来不是想要的结果。git 不可用或初始化失败时只会警告，
-不影响项目本身的创建，退出码仍是 0。
-
-### 📦 快速开始 (Usage)
-
-#### ⏳ 交互式创建
-
-终端执行
+## Start a Vue project
 
 ```sh
-# npm
-npm create @huberyyang/todo-vue
-# pnpm
 pnpm create @huberyyang/todo-vue
-# yarn
-yarn create @huberyyang/todo-vue
-# bun
-bun create @huberyyang/todo-vue
-# deno
-deno run -A npm:@huberyyang/create-todo-vue
 ```
 
-#### ⚡️ 快速创建
-
-指定好参数即可跳过全部交互：
+1. Give the project a new directory, such as `my-app`.
+2. Choose **Vue** and **TypeScript** to use the `vue-ts` template.
+3. If you installed dependencies at the prompt, follow the printed start command. If you skipped that step, run the following commands in the parent directory.
 
 ```sh
-# 创建并立即安装依赖
-npm create @huberyyang/todo-vue vue-project --overwrite -t vue-ts -i
-
-# 只创建，不装依赖（适合 CI 或脚本调用）
-npm create @huberyyang/todo-vue vue-project --overwrite -t vue-ts --no-immediate
-
-# 目录名推不出合法的包名时（如 My App、.foo），用 --package-name 补上
-npm create @huberyyang/todo-vue .foo --overwrite -t vue-ts --no-immediate --package-name my-pkg
+cd my-app
+pnpm install
+pnpm dev
 ```
 
-#### 🔵 参数说明
+> **Check the destination before using `--overwrite`.** It deletes a file at that path or clears a directory except for `.git`. Leave the flag off for a new project.
 
-- `<项目目录>` 位置参数，相对路径与绝对路径都可以；不传则会询问
-- `-h, --help` 查看帮助
-- `-v, --version` 查看版本号
-- `-t, --template` 指定模板
-- `-i, --immediate` 创建后立即安装依赖，装完会打印启动命令
-- `--no-immediate` 创建后不安装依赖，只打印后续步骤（不加这两个 flag 时会询问）
-- `--overwrite` 目标已存在时直接覆盖，不再询问：目录会被清空（`.git` 保留），同名文件会被删除
-- `--package-name` 指定包名，同时写进 `package.json` 的 `name` 和 `index.html` 的 `<title>`；不传则取目录名，目录名不是合法包名时会询问
+### Terminal demo
 
-传入未声明的参数会直接报错退出，并列出拼错的那个。`--package-name` 的值不合法时同样直接报错，**不会**替你静默改成一个合法的。
+![Creating a Vue project with TypeScript](https://raw.githubusercontent.com/HuberyYang-Studio/create-todo-vue/main/.github/assets/demo.gif)
 
-#### 🟡 退出码
+### Requirements
 
-脚本化调用时可据此判断结果：
+The CLI supports Node.js `^20.19.0 || >=22.12.0`. Check the requirements of the template you choose as well.
 
-| 退出码 | 含义 |
+The package is called `@huberyyang/create-todo-vue`. Package managers that provide a `create` command add the `create-` prefix for you. Pick one command below.
+
+| Tool | Interactive command |
 | --- | --- |
-| `0` | 创建成功；`-h` / `-v` 同样返回 0 |
-| `1` | 操作被取消、参数有误，或创建过程中出错 |
-| 其它 | 用了 `-i` 且**依赖没装上**时，原样透传包管理器自己的退出码 |
+| pnpm | `pnpm create @huberyyang/todo-vue` |
+| npm | `npm create @huberyyang/todo-vue` |
+| Yarn | `yarn create @huberyyang/todo-vue` |
+| Bun | `bun create @huberyyang/todo-vue` |
+| Deno | `deno run -A npm:@huberyyang/create-todo-vue` |
 
-几点值得单独说明：
+The Deno example grants all permissions with `-A`. Use it only if you trust the package and the environment.
 
-- **取消操作返回 1。**（`v1.2.0` 起）既包括交互式按 <kbd>Ctrl</kbd>+<kbd>C</kbd>，也包括在非交互环境（CI、脚本）下走到了需要输入的提示。后者以前返回 `0`，调用方会把「什么都没创建」误判成创建成功。
-- **拼错的参数会被指出来。**（`v1.2.0` 起）以前拼错的 flag 会被静默忽略，而且它还会把紧跟其后的目录名当成自己的值吃掉——`--overwirte my-app` 连项目名都会丢，CLI 转而追问项目名称，用户看不出哪里写错了。
-- **非交互环境下会说清楚卡在哪。** 在 CI、脚本或 `< /dev/null` 之类拿不到输入的环境里走到提示时，会打印当前卡在哪一步、以及该改用哪个参数，然后返回 `1`。此前这里只会留下一个画到一半的选择器，没有任何解释。
-- **依赖装不上时，项目仍然是好的。** 用 `-i` 而依赖安装失败时，**已经生成的项目不会被回滚**——会告诉你项目在哪、以及手动补装的命令，并把包管理器的退出码原样带出来（所以这时退出码不一定是 `1`）。
-- **`git init` 失败不影响退出码。** 机器上没有 git、或初始化失败时只会警告一句，项目本身照常创建，退出码仍是 `0`——它是附加动作，不该把一次成功的创建判成失败。
+## Templates
 
-#### 🟢 当前可用模板
+### Seven built-in templates
 
-内置模板（`-t` 可直接指定）：
+| Stack | Template | Use it for |
+| --- | --- | --- |
+| Vanilla | `vanilla`, `vanilla-ts` | A small project without a UI framework |
+| Vue | `vue`, `vue-ts` | A minimal Vue app |
+| Vue with tooling | `vue-dev` | File-based routing, auto-imports and commit checks |
+| Lit | `lit`, `lit-ts` | Web Components |
 
-- `vanilla` / `vanilla-ts`
-- `vue` / `vue-ts`
-- `vue-dev`：比 vue-ts 重一档，预装 unocss、vueuse、vue-router 自动路由、element-plus 图标、自动导入，以及 eslint + husky + commitlint 一整套工具链。上游是 [`Hub-yang/my-vue-dev-template`](https://github.com/Hub-yang/my-vue-dev-template)
-- `lit` / `lit-ts`
+`vue-dev` includes UnoCSS, VueUse, automatic routing with Vue Router, Element Plus icons, auto-imports, ESLint, Husky and commitlint. It comes from [Hub-yang/my-vue-dev-template](https://github.com/Hub-yang/my-vue-dev-template).
 
-转交上游脚手架的模板（同样 `-t` 可直接指定，交互式在 Vue 下也能选到）：
+Built-in templates write your package name to `name` in `package.json` and `<title>` in `index.html`. The generated `README.md` contains just the template name, such as `# vue-ts`.
 
-- `custom-create-vue` → `create-vue`（Official Vue Starter）
-- `custom-nuxt` → `nuxi init`（Nuxt）
-- `custom-vike-vue` → `create vike --vue`（Vike）
+### External starters
 
-> 转交上游的模板由对方的脚手架直接生成，因此**不会**像内置模板那样把 `package.json` 的 `name`
-> 和 `index.html` 的 `<title>` 改写成包名，**也不会自动 `git init`**——需要的话生成后自己改一下。
-> 这几个还需要联网。
+These options appear under Vue. They require network access.
 
-> 内置模板都带一份只写着模板名的占位 `README.md`（如 `# vue-ts`），它**不会**被改写成项目名，
-> 就是留给你自己写的一张白纸。
+| Template | Runs |
+| --- | --- |
+| `custom-create-vue` | `create-vue`, the official Vue starter |
+| `custom-nuxt` | `nuxi init` |
+| `custom-vike-vue` | `create vike --vue` |
 
-### 📜 许可证 (License)
+The upstream tool generates the files. This CLI leaves its package name, page title and Git setup alone.
 
-MIT License © 2026 [Hubery Yang](https://github.com/Hub-yang)
+## Command-line examples
+
+Each example assumes a fresh target directory. The separate `--` tells npm to pass the remaining arguments to the starter.
+
+```sh
+# Create a Vue project and install dependencies
+npm create @huberyyang/todo-vue -- vue-starter -t vue-ts -i
+
+# Generate files only
+npm create @huberyyang/todo-vue -- vue-demo -t vue-ts --no-immediate
+
+# Use a package name that differs from the directory name
+npm create @huberyyang/todo-vue -- .demo -t vue-ts --package-name my-demo --no-immediate
+```
+
+For CI, supply the directory, template, installation choice and a package name if needed. If a path already exists, inspect it before choosing whether to overwrite it.
+
+### Options
+
+| Option | Effect |
+| --- | --- |
+| `<directory>` | Relative or absolute path. Omit it to get a prompt |
+| `-t, --template` | Choose a template by name |
+| `-i, --immediate` | Install dependencies and print the start command |
+| `--no-immediate` | Skip installation and print the next steps. With neither install flag, the CLI prompts you |
+| `--package-name` | Supply a valid name. By default the CLI uses the directory name and prompts if it’s invalid |
+| `--overwrite` | Clear the destination without asking. Keeps `.git` but deletes a file at the target path |
+| `-h, --help` | Print help |
+| `-v, --version` | Print the version |
+
+The CLI exits with an error if you use an unknown flag or supply an invalid package name.
+
+## After generation
+
+**Git.** Built-in templates run `git init` without staging or committing files. Inside an existing repository, the CLI skips this step to avoid nesting repositories. A missing Git executable or a failed initialization produces a warning.
+
+**Dependencies.** If installation fails with `-i`, your files remain in place. Open the generated directory and retry the install using the command in the error message.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success, help or version output. A Git warning alone doesn’t change this code |
+| `1` | Cancellation, invalid arguments, missing input in a noninteractive shell or a generation error |
+| Package manager’s code | A requested install failed. This code may also be `1` |
+
+Since v1.2.0, Ctrl+C and unanswered prompts in a noninteractive shell both return `1`. When input is missing, the CLI names the step and the flag to supply.
+
+## Contributing
+
+Use pnpm 11.25.0 for repository development. The build tools may require a newer Node.js release than the published CLI.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm build
+pnpm test:e2e
+```
+
+Start with the [CLI entry point](src/index.ts) or the [template definitions](src/constants/index.ts). After a change, check the generated project as well as the unit tests.
+
+---
+
+[**HuberyYang Studio**](https://github.com/HuberyYang-Studio) · [MIT](./LICENSE) © 2026 [Hubery Yang](https://github.com/Hub-yang)
