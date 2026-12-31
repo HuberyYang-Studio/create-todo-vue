@@ -1,7 +1,7 @@
 {
   "name": "@huberyyang/create-todo-vue",
   "type": "module",
-  "version": "1.12.0",
+  "version": "2.0.0",
   "packageManager": "pnpm@11.25.0",
   "description": "Scaffold Vue projects with lightweight or tooling-ready templates, plus Vanilla and Lit starters.",
   "author": "HuberyYang",
