@@ -17,7 +17,7 @@
 | | |
 |---|---|
 | **已发布** | [v1.12.0](https://github.com/HuberyYang-Studio/create-todo-vue/releases/tag/v1.12.0)（标签指向 `0c34f9c`）。2026-12-30 核对了 Git 标签、GitHub Release 与 npm latest，历史实包仍指向旧组织，见[验收记录](./plans/2026-12-30-r6.md)。 |
-| **进行中** | 第二轮 CTV-67、68、69 待托管 CI、品牌素材上线和正式发布前后核验。 |
+| **进行中** | 第二轮 CTV-68、69 待主分支演示 GIF 上线、正式发布前检查和发布后核验。 |
 | **下一批** | 暂无新增排期。 |
 
 ---
@@ -107,9 +107,9 @@
 - ✅ CTV-64 包名、目标错误、模板分流（A4、A6、B1、C3）
 - ✅ CTV-65 vue-dev 开发环境与首次提交（C1、C2）
 - ✅ CTV-66 帮助、非交互反馈与后续命令（C4）
-- 🚧 CTV-67 实包与跨平台回归（B3），待验 GitHub 托管的 Linux、Windows 矩阵
+- ✅ CTV-67 实包与跨平台回归（B3），GitHub 托管的 Linux、Windows 矩阵通过，见 [CI #74](https://github.com/HuberyYang-Studio/create-todo-vue/actions/runs/52885885748)
 - 🚧 CTV-68 Studio 品牌一致性（D1），两张远端封面已核对，待验新版演示 GIF 上线及新版本 npm 实包
-- 🚧 CTV-69 CI、发版前检查与发布核验（E1、E2），待验真实 CI、发布前通过路径与新版本发布核验
+- 🚧 CTV-69 CI、发版前检查与发布核验（E1、E2），真实 CI 已通过，待验同步后的 `main` 发布前检查与新版本发布核验
 
 > ⚠️ CTV-69 复用 CTV-65 的开发链检查与 CTV-67 的实包检查。详见[实施计划](./plans/2026-12-30-p1.md)。
 
