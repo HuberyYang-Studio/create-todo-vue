@@ -45,7 +45,9 @@ lint-staged 会为**每个暂存文件向上查找最近的配置**，而模板�
 实测直接挂起 7 分钟不返回，`kill -9` 都杀不掉，提交完全卡死。传了 `--config` 就禁用配置发现。
 **以后任何新模板只要带 lint-staged / eslint 配置，都吃这一条保护。**
 
-依赖升级只靠 `pnpm taze`（`npx taze major -r`）**手动**跑，没有自动化的依赖更新。
+日常依赖升级手动运行 `pnpm taze`（`npx taze major -r`）。处理安全公告时，先用 `pnpm audit` 确认受影响的依赖链，按需更新直接依赖和锁文件。CLI 会把部分开发依赖打进 `dist/index.js`，仅运行 `pnpm audit --prod` 会漏掉它们。
+
+根项目的 `micromark-extension-math@3>katex` 覆盖只作用于 Markdown 工具链。上游支持已修复的 KaTeX 后，移除覆盖和对应的临时约束测试，复核实际解析版本、全量审计、行内和块级公式渲染。详见 [CTV-105](./plans/2026-12-31-root-audit.md)。
 
 **曾经有一份 `.github/renovate.json5`，2026-09-09 删除了**（CTV-24）。它加于 2026-03-05，半年里一次都没生效过——0 个 PR、0 个 issue、0 个 `renovate/` 分支、0 条 renovate 提交，而它自己配的 `lockFileMaintenance` 本该每周一跑一次。Renovate App 从来没装上。**更彻底的是它本身就是坏的**：`renovate-config-validator` 实测报 `Invalid schedule: Failed to parse "after 10pm every Sunday and before 5am every Monday"`，就算装了 App 也只会得到一个配置错误。所以删掉它不是「关掉一个功能」，是清掉一份从未运行、且运行也会报错的死配置。**哪天想要自动依赖更新，从装 App 开始重来，不要复活那份配置。**
 

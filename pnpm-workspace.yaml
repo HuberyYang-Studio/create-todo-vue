@@ -7,6 +7,9 @@
 minimumReleaseAgeExcludePrune: true
 trustPolicy: no-downgrade
 shellEmulator: true
+# 上游 3.x 仍要求 KaTeX 0.16。原生支持修复版后撤销此覆盖并复查公式渲染。
+overrides:
+  micromark-extension-math@3>katex: ^0.19.4
 # esbuild（经 vite ← vitest 传递进来）带安装脚本。pnpm 11 把「有构建脚本
 # 未授权」从警告升级成了报错，不显式放行会让 pnpm install 退出码为 1。
 # 注意设置名：pnpm 11 用 allowBuilds 映射，取代了旧的 onlyBuiltDependencies 数组。

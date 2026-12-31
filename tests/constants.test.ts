@@ -1,7 +1,8 @@
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { subset } from 'semver'
+import { satisfies, subset } from 'semver'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 import { FRAMEWORKS, HELP_MESSAGE, REPO_URL, TEMPLATES } from '../src/constants'
@@ -415,6 +416,26 @@ describe('参数清单与帮助信息', () => {
       expect(documented, `CLI_OPTIONS 声明了 ${flag}，但 HELP_MESSAGE 没写`)
         .toContain(flag)
     }
+  })
+})
+
+describe('根项目依赖', () => {
+  const requireFromCli = createRequire(path.join(repoRoot, 'src/index.ts'))
+
+  // 这两个开发依赖会被打入 CLI，生产依赖审计看不到它们。
+  it.each([
+    ['cross-spawn', '>=7.1.1'],
+    ['semver', '>=7.8.6'],
+  ])('打入 CLI 的 %s 声明范围和实际版本均排除已知受影响版本', (name, safeRange) => {
+    const { devDependencies } = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
+    expect(subset(devDependencies[name] ?? '*', safeRange)).toBe(true)
+    expect(satisfies(requireFromCli(`${name}/package.json`).version, safeRange)).toBe(true)
+  })
+
+  it('将 Markdown 公式依赖限定在已修复的 KaTeX 范围', () => {
+    const workspace = parse(fs.readFileSync(path.join(repoRoot, 'pnpm-workspace.yaml'), 'utf8'))
+    const range = workspace.overrides?.['micromark-extension-math@3>katex']
+    expect(subset(range ?? '*', '>=0.18.2')).toBe(true)
   })
 })
 
