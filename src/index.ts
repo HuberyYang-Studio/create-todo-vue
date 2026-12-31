@@ -1,36 +1,25 @@
-import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import * as prompts from '@clack/prompts'
-import spawn from 'cross-spawn'
-import mri from 'mri'
+import satisfies from 'semver/functions/satisfies'
+import { hasTargetName, parseCliArgs } from './args'
 import { banner } from './banner'
-import { ARGV_OPTIONS, DEFAULT_TARGET_DIR, FRAMEWORKS, HELP_MESSAGE, RENAME_FILES, TEMPLATES } from './constants'
-import { ask, NonInteractiveError } from './interactive'
+import { customCommandArgs } from './commands'
+import { DEFAULT_TARGET_DIR, DEV_NODE_RANGE, FRAMEWORKS, HELP_MESSAGE, RENAME_FILES, TEMPLATES } from './constants'
+import { displayErrorText, formatFsError } from './fs-errors'
+import { ask, askText, NonInteractiveError } from './interactive'
 import {
-  buildCustomCommandArgs,
   buildDoneMessage,
-  collectKnownFlags,
-  findUnknownFlags,
-  findVariantCommand,
   isArgPackageNameValid,
+  planTemplate,
   resolveArgTemplate,
   resolvePackageName,
 } from './plan'
-import { scaffoldTemplate } from './scaffold'
+import { assertUnchanged, displayPath, inspectTarget, TargetError } from './target'
 import { createTerminal } from './terminal'
-import { cancel, emptyDir, findGitDir, formatTargetDir, getFullCustomCommand, getLabel, getVersion, gitInit, install, isEmpty, isValidPackageName, pathKind, pkgFromUserAgent, toValidPackageName } from './utils'
-
-interface Options {
-  'template'?: string
-  'help'?: boolean
-  'version'?: boolean
-  'overwrite'?: boolean
-  'immediate'?: boolean
-  /** 连字符命名，与命令行写法一致——mri 不做 camelCase 转换（实测） */
-  'package-name'?: string
-}
+import { applyTemplate, TransactionError } from './transaction'
+import { authorizeHusky, cancel, findGitDir, getLabel, getVersion, gitInit, install, isValidPackageName, pkgFromUserAgent, run, toValidPackageName } from './utils'
 
 /**
  * 下面两个常量必须在**本文件**里算，不能挪进任何子模块。
@@ -95,18 +84,12 @@ function cancelled(): number {
 export async function main(argvInput: string[] = process.argv.slice(2)): Promise<number> {
   const cwd = process.cwd()
 
-  // 必须传副本：mri 会**就地改写**配置对象——把 alias 的值换成数组（`alias.help` 会变成
-  // `[]`）、往 boolean 里追加别名，且每调一次追加一轮、无上限增长。直接传 ARGV_OPTIONS
-  // 会让紧接着的 collectKnownFlags() 读到被污染的数据。
-  // 注意 Object.freeze 挡不住：mri 是 CJS 非严格模式，赋值只会静默失败，
-  // 而且浅冻结管不到嵌套的 alias 与 boolean（已实测）。
-  const argv = mri<Options>(argvInput, structuredClone(ARGV_OPTIONS))
-
-  const argTargetDir = argv._[0] ? formatTargetDir(String(argv._[0])) : undefined
+  const argv = parseCliArgs(argvInput)
+  const argTargetDir = argv.target
   const argOverwrite = argv.overwrite
   const argTemplate = argv.template
   const argImmediate = argv.immediate
-  const argPackageName = argv['package-name']
+  const argPackageName = argv.packageName
 
   const help = argv.help
   if (help) {
@@ -121,11 +104,8 @@ export async function main(argvInput: string[] = process.argv.slice(2)): Promise
 
   // 校验刻意排在 --help / --version 之后：用户要文档就给文档，别因为同一行里
   // 还有个错别字就把帮助也扣下。这与 @huberyyang/todo-scripts 的次序一致。
-  const unknownFlags = findUnknownFlags(argv, collectKnownFlags(ARGV_OPTIONS))
-  if (unknownFlags.length) {
-    // 走明文而不是 clack：此时还没调 intro()，clack 的框线会是断的。
-    // 也刻意不抛异常——抛了会走 runCli 的兜底打出完整调用栈，而打错参数不是 bug。
-    console.error(`未知参数：${unknownFlags.map(name => `--${name}`).join(', ')}`)
+  if (argv.error) {
+    console.error(argv.error)
     console.error('运行 create-todo-vue --help 查看可用参数')
     return EXIT_USAGE
   }
@@ -155,150 +135,40 @@ export async function main(argvInput: string[] = process.argv.slice(2)): Promise
   // 1.获取项目名称和目标目录
   let targetDir = argTargetDir
   if (!targetDir) {
-    const projectName = await ask(
-      prompts.text({
+    const projectName = await askText(
+      {
         message: '项目名称:',
         defaultValue: DEFAULT_TARGET_DIR,
         placeholder: DEFAULT_TARGET_DIR,
         validate(value) {
-          return !value || formatTargetDir(value).length > 0 ? undefined : '项目名称无效'
+          return !value || hasTargetName(value) ? undefined : '项目名称无效'
         },
-      }),
+      },
       '项目名称',
       '把项目名作为位置参数传入，如 create-todo-vue my-app',
     )
     if (prompts.isCancel(projectName))
       return cancelled()
-    targetDir = formatTargetDir(projectName)
+    targetDir = projectName
   }
 
   // 合法性早在开框之前就判过了，这里只负责推导
   const pkgName = resolvePackageName(argPackageName, targetDir, cwd)
 
-  /**
-   * 目标目录的绝对路径，**从这里往下一律用它**，不要再用 `targetDir`。
-   *
-   * 必须是 `resolve` 而不是 `join`：`join(cwd, '/abs/path')` 会把绝对路径当相对路径
-   * 接在 cwd 后面，于是在 cwd 底下造出一整棵镜像目录树，用户要的位置一个文件都没有，
-   * 而 CLI 照样报告创建成功（CTV-19）。
-   *
-   * 位置也要紧：它必须算在「目标已存在」的判断**之前**，否则那一步仍然对着
-   * 相对 cwd 的 `targetDir` 做存在性检查与清空，绝对路径下会检查错地方。
-   */
-  const root = path.resolve(cwd, targetDir)
+  // 先检查原始路径，再取绝对路径。直接 resolve 会掩盖软链后的 ..。
+  const target = inspectTarget(targetDir)
+  const { root } = target
+  const displayRoot = displayPath(root)
 
-  const targetKind = pathKind(root)
-
-  // 2.目标已存在时的处理。文件与目录是两套完全不同的选项，不能共用一个菜单：
-  // 「忽略文件并继续」在文件目标下物理上做不到——没法把一棵目录树写进一个文件路径，
-  // 硬走下去 copy() 一样会炸（CTV-20）。
-  if (targetKind === 'file') {
-    // --overwrite 的字面语义就是「删了重来」，撞上文件时直接删，不再追问
-    let removeExistingFile = Boolean(argOverwrite)
-
-    if (!removeExistingFile) {
-      // 显式钉住 Value：clack 的 `select<Value>` 从 options 推断 Value，而这个调用
-      // 被包进 ask() 的参数位之后，字面量联合会被推宽成 string，于是 'yes' 写成 'yess'
-      // 也照样编译。两处菜单都标上。
-      const res = await ask(
-        prompts.select<'no' | 'yes'>({
-          message: `${targetDir} 已存在且是一个文件，请选择如何继续`,
-          options: [
-            {
-              label: '取消操作',
-              value: 'no',
-            },
-            {
-              label: '删除该文件并继续',
-              value: 'yes',
-            },
-          ],
-        }),
-        `${targetDir} 已存在且是一个文件`,
-        '--overwrite（会删除该文件）',
-      )
-      if (prompts.isCancel(res)) {
-        return cancelled()
-      }
-      removeExistingFile = res === 'yes'
-    }
-
-    if (!removeExistingFile) {
-      return cancelled()
-    }
-
-    // 不能用 emptyDir()：它内部同样是 readdirSync，对文件照抛 ENOTDIR
-    fs.rmSync(root, { force: true })
-  }
-  else if (targetKind === 'dir' && !isEmpty(root)) {
-    let overwrite: 'yes' | 'no' | 'ignore' | undefined = argOverwrite ? 'yes' : undefined
-
-    if (!overwrite) {
-      const res = await ask(
-        prompts.select<'no' | 'yes' | 'ignore'>({
-          message: `${targetDir === '.' ? '当前目录' : `目标目录${targetDir}`} 不为空，请选择如何继续`,
-          options: [
-            {
-              label: '取消操作',
-              value: 'no',
-            },
-            {
-              label: '删除现有文件并继续',
-              value: 'yes',
-            },
-            {
-              label: '忽略文件并继续',
-              value: 'ignore',
-            },
-          ],
-        }),
-        `${targetDir === '.' ? '当前目录' : `目标目录${targetDir}`} 不为空`,
-        '--overwrite（会清空该目录，.git 保留）',
-      )
-      if (prompts.isCancel(res)) {
-        return cancelled()
-      }
-      overwrite = res
-    }
-
-    switch (overwrite) {
-      case 'yes':
-        emptyDir(root)
-        break
-      case 'no':
-        return cancelled()
-    }
-  }
-
-  // 3. 获取包名。解析与校验已在第 2 步之前做完（见上），这里只负责需要时追问
-  let packageName = pkgName.name
-  if (pkgName.needsPrompt) {
-    const packageNameResult = await ask(
-      prompts.text({
-        message: '请输入package.json name',
-        defaultValue: toValidPackageName(packageName),
-        placeholder: toValidPackageName(packageName),
-        validate(dir) {
-          if (dir && !isValidPackageName(dir)) {
-            return '无效的package.json name'
-          }
-        },
-      }),
-      'package.json name',
-      '--package-name <name>',
-    )
-    if (prompts.isCancel(packageNameResult))
-      return cancelled()
-    packageName = packageNameResult
-  }
-
-  // 4. 选择框架
+  // 2. 选择框架
   const { template: argResolvedTemplate, invalid: hasInvalidArgTemplate } = resolveArgTemplate(
     argTemplate,
     TEMPLATES,
   )
   let template = argResolvedTemplate
   if (!template) {
+    if (hasInvalidArgTemplate)
+      prompts.log.warn(`未找到模板 ${argTemplate}。可以选择下方模板，或用 create-todo-vue my-app -t vue-ts --no-immediate 重试。`)
     const framework = await ask(
       prompts.select({
         message: hasInvalidArgTemplate
@@ -326,12 +196,12 @@ export async function main(argvInput: string[] = process.argv.slice(2)): Promise
           options: framework.variants.map((v) => {
             const { name, customCommand } = v
             const command = customCommand
-              ? getFullCustomCommand(customCommand, pkgInfo).replace(/ TARGET_DIR$/, '')
+              ? customCommandArgs(customCommand, pkgInfo).join(' ')
               : undefined
             return {
               label: getLabel(v),
               value: name,
-              hint: command,
+              hint: v.hint ?? command,
             }
           }),
         }),
@@ -347,55 +217,103 @@ export async function main(argvInput: string[] = process.argv.slice(2)): Promise
   const pkgManager = pkgInfo?.name || 'npm'
 
   // 如果已选模板存在安装指令，则转交给上游脚手架，完全不走内置模板
-  const customCommand = findVariantCommand(FRAMEWORKS, template)
-  if (customCommand) {
-    const fullCustomCommand = getFullCustomCommand(customCommand, pkgInfo)
-    const { command, args } = buildCustomCommandArgs(fullCustomCommand, targetDir)
+  const plan = planTemplate(FRAMEWORKS, template)
+  if (plan.kind === 'external') {
+    assertUnchanged(target)
+    if (target.kind === 'file' || target.entries.length) {
+      prompts.log.error(`外部模板只接受不存在的路径或空目录，未转交：${displayRoot}`)
+      terminal.close('已中止')
+      return EXIT_USAGE
+    }
+    const ignored = [
+      argPackageName !== undefined && '--package-name',
+      argImmediate !== undefined && (argImmediate ? '--immediate' : '--no-immediate'),
+      argOverwrite !== undefined && (argOverwrite ? '--overwrite' : '--no-overwrite'),
+    ].filter(Boolean)
+    if (ignored.length)
+      prompts.log.info(`包名、目录处理与依赖安装由上游管理，以下参数不会传递：${ignored.join('、')}`)
+    const [command, ...args] = customCommandArgs(plan.command, pkgInfo, targetDir)
     // 先把自己的框收掉再把终端交出去：上游脚手架有它自己的交互界面，
     // 套在我们半截框里既难看，也让 `┌` 永远等不到 `└`。
     terminal.close(`转交给 ${command}`)
-    const { status } = spawn.sync(command, args, {
-      stdio: 'inherit',
-    })
-    // 刻意不是 process.exit()：那会跳过 runCli 的 finally，收尾兜底就形同虚设
-    return status ?? EXIT_OK
+    const status = run([command, ...args], { stdio: 'inherit' })
+    if (status !== 0)
+      console.error(`转交失败（退出码 ${status}），请检查上游是否在 ${displayRoot} 留下了文件。`)
+    return status
   }
 
-  // 不存在安装指令，则使用内置模板安装
-  spin.start(`正在${root}中创建模板`)
-  scaffoldTemplate({
-    templateDir: path.resolve(PACKAGE_ROOT, `template-${template}`),
-    root,
-    packageName,
-    renameFiles: RENAME_FILES,
-  })
-  spin.stop('模板创建成功')
-
-  // 初始化 git 仓库（CTV-22）。刻意排在装依赖**之前**：装依赖失败那一支会直接
-  // `return status`，放到它后面会让「装依赖失败但项目已经创建好了」的路径整个
-  // 跳过 git init。这不是独立的一步，是「创建项目」的收尾动作，所以不占编号。
-  //
-  // 已经在别人的仓库里就不建：在一个 git 仓库中再 `git init` 出嵌套仓库几乎从来
-  // 不是用户想要的（上游 create-vue 同样先检测 `.git` 再决定提不提示）。注意
-  // `emptyDir()` 刻意跳过 `.git`，所以 `--overwrite` 一个已有仓库的目录之后，
-  // `root` 自己仍带着 `.git`，这里同样会命中。
-  const existingGitDir = findGitDir(root)
-  if (existingGitDir) {
-    prompts.log.info('目标目录已在 git 仓库中，跳过 git init')
-  }
-  else {
-    const gitStatus = gitInit(root)
-    if (gitStatus !== 0) {
-      // 不改退出码：项目已经创建成功了。这跟「装依赖失败」刻意不同——那边透传
-      // 退出码是因为装依赖本身就是用户的诉求之一（CTV-39），而 git init 是附加
-      // 动作，让它把一次成功的创建变成失败是撒谎。
-      prompts.log.warn(`git 仓库初始化失败（git 退出码 ${gitStatus}），项目已创建`)
+  const requiresUpgrade = plan.template === 'vue-dev' && !satisfies(process.version, DEV_NODE_RANGE)
+  if (requiresUpgrade) {
+    prompts.log.warn(`当前 Node.js ${process.version}，vue-dev 开发需要 ${DEV_NODE_RANGE}。请先升级 Node.js 再安装依赖。`)
+    if (argImmediate) {
+      prompts.log.error('目标尚未修改。仅生成项目文件请使用 --no-immediate。')
+      terminal.close('已中止')
+      return EXIT_USAGE
     }
   }
+
+  // 3. 这里只记录意图，后续任一问题都可能取消或读到 EOF。
+  const busy = target.kind === 'file' || target.entries.some(name => name.toLowerCase() !== '.git')
+  let replace = busy && !!argOverwrite
+  if (busy && !replace) {
+    const file = target.kind === 'file'
+    const subject = file ? `${displayRoot} 已存在且是一个文件` : `${root === cwd ? '当前目录' : '目标目录'} ${displayRoot} 不为空`
+    if (!file && root === cwd)
+      prompts.log.warn(`清空当前目录 ${displayRoot} 将删除除 .git 外的全部内容，包括与模板无关的文件。`)
+    const answer = await ask(
+      prompts.select<'cancel' | 'append' | 'replace'>({
+        message: `${subject}，请选择如何继续`,
+        options: [
+          { label: '取消操作', value: 'cancel' },
+          ...file ? [] : [{ label: '保留现有文件，仅添加无冲突的新文件', value: 'append' as const }],
+          { label: file ? '删除该文件并继续' : '清空目录并重新创建（仅保留 .git）', value: 'replace' },
+        ],
+      }),
+      subject,
+      file ? '--overwrite（会删除该文件）' : '--overwrite（会清空该目录，.git 保留）',
+    )
+    if (prompts.isCancel(answer) || answer === 'cancel')
+      return cancelled()
+    replace = answer === 'replace'
+  }
+
+  // 4. 只有内置模板会使用包名。
+  let packageName = pkgName.name
+  if (pkgName.needsPrompt) {
+    const packageNameResult = await askText(
+      {
+        message: '请输入 package.json name',
+        defaultValue: toValidPackageName(packageName),
+        placeholder: toValidPackageName(packageName),
+        validate(dir) {
+          if (dir && !isValidPackageName(dir)) {
+            return '请使用合法的小写 npm 包名（最多 214 个字符），避开保留名称'
+          }
+        },
+      },
+      'package.json name',
+      '--package-name <name>',
+    )
+    if (prompts.isCancel(packageNameResult))
+      return cancelled()
+    packageName = packageNameResult
+  }
+  if (!isValidPackageName(packageName))
+    throw new TargetError('无效的 package.json name，请检查包名')
 
   // 5. 询问是否立即安装
   let immediate = argImmediate
 
+  if (requiresUpgrade && immediate === undefined) {
+    const filesOnly = await ask(
+      prompts.confirm({ message: '是否仅生成项目文件，升级 Node.js 后再安装？', initialValue: false }),
+      '是否仅生成项目文件',
+      '--no-immediate',
+    )
+    if (prompts.isCancel(filesOnly) || !filesOnly)
+      return cancelled()
+    immediate = false
+  }
   if (immediate === undefined) {
     const immediateResult = await ask(
       prompts.confirm({
@@ -409,13 +327,66 @@ export async function main(argvInput: string[] = process.argv.slice(2)): Promise
     immediate = immediateResult
   }
 
+  spin.start(`正在${displayRoot}中创建模板`)
+  const created = await applyTemplate({
+    templateDir: path.resolve(PACKAGE_ROOT, `template-${plan.template}`),
+    target,
+    replace,
+    packageName,
+    renameFiles: RENAME_FILES,
+    async confirm(files) {
+      spin.stop('追加存在冲突，目标尚未修改')
+      prompts.log.warn([`共 ${files.length} 处冲突`, ...files.map(displayPath)].join('\n'))
+      const answer = await ask(
+        prompts.confirm({
+          message: `是否清空 ${displayRoot} 并重新创建？仅保留 .git，其他文件都将删除。`,
+          initialValue: false,
+        }),
+        '追加存在冲突，是否清空目录',
+        '换一个空目录，或确认可以清空后使用 --overwrite',
+      )
+      if (prompts.isCancel(answer) || !answer)
+        return false
+      spin.start('正在重新创建模板')
+      return true
+    },
+  })
+  if (!created)
+    return cancelled()
+  spin.stop('模板创建成功')
+
+  // 初始化 git 仓库（CTV-22）。刻意排在装依赖**之前**：装依赖失败那一支会直接
+  // `return status`，放到它后面会让「装依赖失败但项目已经创建好了」的路径整个
+  // 跳过 git init。这不是独立的一步，是「创建项目」的收尾动作，所以不占编号。
+  //
+  // 已经在别人的仓库里就不建：在一个 git 仓库中再 `git init` 出嵌套仓库几乎从来
+  // 不是用户想要的（上游 create-vue 同样先检测 `.git` 再决定提不提示）。注意
+  // 覆盖时刻意跳过 `.git`，所以 `--overwrite` 一个已有仓库的目录之后，
+  // `root` 自己仍带着 `.git`，这里同样会命中。
+  const existingGitDir = findGitDir(root)
+  if (existingGitDir) {
+    prompts.log.info('目标目录已在 git 仓库中，跳过 git init')
+  }
+  else {
+    const gitStatus = gitInit(root)
+    if (gitStatus !== 0) {
+      // 不改退出码：项目已经创建成功了。这跟「装依赖失败」刻意不同——那边透传
+      // 退出码是因为装依赖本身就是用户的诉求之一（CTV-39），而 git init 是附加
+      // 动作，让它把一次成功的创建变成失败是撒谎。
+      prompts.log.warn(`git 仓库初始化失败（git 退出码 ${gitStatus}），项目已创建`)
+    }
+    else if (plan.template === 'vue-dev' && !authorizeHusky(root)) {
+      prompts.log.warn('无法确认新仓库的 Hooks 初始化授权，请检查仓库后手动运行 hooks:install')
+    }
+  }
+
   if (immediate) {
     const status = install(root, pkgManager)
     if (status !== 0) {
       // 装不上**不回滚已经生成的项目**——用户要的东西已经在那儿了，删掉只会让他白等。
       // 所以这里要说清两件事：装依赖失败了，以及项目还在、可以自己补装。
       prompts.log.warn(`项目已创建，但依赖没装上。${pkgManager} 退出码 ${status}`)
-      prompts.log.info(buildDoneMessage(cwd, root, pkgManager))
+      prompts.log.info(buildDoneMessage(cwd, root, pkgManager, false, process.platform))
       terminal.close('依赖安装失败')
       // 原样透传包管理器的退出码：压成 1 会让调用方分不清「装不上」和「参数写错」
       return status
@@ -425,7 +396,9 @@ export async function main(argvInput: string[] = process.argv.slice(2)): Promise
   // 两支形状刻意一致：收尾信息走 log.info，框由 close() 统一收（CTV-34）。
   // 此前装依赖那支压根没调 outro（框只开不关），不装那支调了 outro 却又在框关掉之后
   // 打了一句「程序结束」，于是那行落在 `└` 外面——同一个病的两半。
-  prompts.log.info(buildDoneMessage(cwd, root, pkgManager, immediate))
+  if (requiresUpgrade)
+    prompts.log.info('请先升级 Node.js，再执行以下命令。')
+  prompts.log.info(buildDoneMessage(cwd, root, pkgManager, immediate, process.platform))
   terminal.close('程序结束')
 
   return EXIT_OK
@@ -461,7 +434,7 @@ export async function runCli(): Promise<void> {
       prompts.log.error(
         `需要交互才能继续，但输入已结束（非 TTY，或输入已读完）\n`
         + `这一步在问：${e.step}\n`
-        + `非交互环境请改用：${e.hint}`,
+        + `非交互环境请改用：${e.hint}\n目标目录尚未修改。`,
       )
       cancel()
       terminal.markClosed()
@@ -471,13 +444,24 @@ export async function runCli(): Promise<void> {
     // spinner 若仍在转，先收掉，否则报错信息会被它的重绘覆盖。
     // 未 start 过时调用 error() 也是安全的（已实测），所以无需额外判状态。
     spin.error('创建失败')
-    prompts.log.error(e instanceof Error ? e.message : String(e))
+    // 事务已把恢复结果写入外层消息，是否输出堆栈仍按原始原因判断。
+    const cause = e instanceof TargetError ? e.cause : e
+    const detail = formatFsError(cause)
+    const message = e instanceof TargetError ? e.message : detail ?? displayErrorText(e, e instanceof Error ? e.message : undefined)
+    prompts.log.error(`创建失败：${message}`)
     // 收框排在打栈**之前**：调用栈走 stderr，用户加了 2>&1 时它才会落在 `└` 之后
     // 而不是插进框里（CTV-34）
     terminal.close('已中止')
     // 原始栈对定位仍有价值，但不该是用户看到的第一屏
-    if (e instanceof Error && e.stack) {
-      console.error(e.stack)
+    const causes = e instanceof TransactionError ? [cause, ...e.rollbackErrors] : [cause]
+    const printed = new Set<Error>()
+    for (const [i, error] of causes.entries()) {
+      if (!(error instanceof Error) || error instanceof TargetError || formatFsError(error) || !error.stack || printed.has(error))
+        continue
+      printed.add(error)
+      const phase = i === 0 ? '写入' : `回滚 ${i}`
+      const stack = displayErrorText(error, error.stack)
+      console.error(e instanceof TransactionError ? `${phase}：\n${stack}` : stack)
     }
     // 刻意不是 process.exit(1)：那既会跳过下面的 finally，也会截断还没冲刷完的 stdout
     process.exitCode = 1

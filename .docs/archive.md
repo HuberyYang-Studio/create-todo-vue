@@ -81,7 +81,7 @@
 
 | 状态 | ID | 条目 | 说明 | 成本 |
 |:--:|:--|:--|:--|:--:|
-| ✅ | CTV-31 | **非交互环境下应给人话，而不是画个菜单然后静默死掉** | 做 CTV-29 时实测发现：`@clack/core@1.4.3` 的 prompt 在 stdin 不可读（EOF / 非 TTY）时 **promise 永不 settle**，`await` 之后的代码一行都不执行——`cancel()` 从来没被调用过。进程靠事件循环排空自然退出，于是用户/CI 日志里留下的是一个画到一半的选择器，没有任何解释。Node 在顶层 await 场景下会明说 `Detected unsettled top-level await` 并退 13，但我们的 await 在 `main()` 内部，所以什么提示都没有。CTV-29 让退出码不再撒谎，但没解决「不解释」。合理做法是开跑前检测 `process.stdin.isTTY`，需要交互时直接报一句人话。**⚠️ 2026-09-08 更正：原来写的「卡在哪」基于一个错误前提。** 原文说纯脚本模式「需要把所有 prompt 都做成可跳过」——逐个查过 `src/index.ts` 的 7 个提问点，**6 个已经可跳过**：项目名（位置参数）、同名文件与非空目录（`--overwrite`，两处）、选框架与选变体（`-t`，两处）、是否装依赖（`-i` / `--no-immediate`）。E2E 的「非交互三件套」跑 50 条用例走的就是这条全程无提问的路径。**唯一的洞是包名**（`index.ts:223`，条件是 `derivePackageName()` 的 `needsPrompt`，即 `!isValidPackageName(basename)`，只在目录名推不出合法包名时触发，如 `My App` / `.foo`）。所以两个选项的成本几乎一样，不再是「小 vs 大」的取舍。**新的卡点（仍待 Hubery 定）**：**A** 非 TTY 且需要提问时报人话 + 退 1；**B** = A + 补上包名那个洞（加 `--package-name`，或非 TTY 时直接用 `toValidPackageName()` 的结果不再追问），从此可以宣称「参数齐全就能全程无交互」。Claude 倾向 B。**2026-09-08 Hubery 选定 B + B1（新增 `--package-name`），已完成**，详见时间轴 | 小 |
+| ✅ | CTV-31 | **非交互环境下应给人话，而不是画个菜单然后静默死掉** | 做 CTV-29 时实测发现：`@clack/core@1.4.3` 的 prompt 在 stdin 不可读（EOF / 非 TTY）时 **promise 永不 settle**，`await` 之后的代码一行都不执行——`cancel()` 从来没被调用过。进程靠事件循环排空自然退出，于是用户/CI 日志里留下的是一个画到一半的选择器，没有任何解释。Node 在顶层 await 场景下会明说 `Detected unsettled top-level await` 并退 13，但我们的 await 在 `main()` 内部，所以什么提示都没有。CTV-29 让退出码不再撒谎，但没解决「不解释」。合理做法是开跑前检测 `process.stdin.isTTY`，需要交互时直接报一句人话。**⚠️ 2026-09-08 更正：原来写的「卡在哪」基于一个错误前提。** 原文说纯脚本模式「需要把所有 prompt 都做成可跳过」——逐个查过 `src/index.ts` 的 7 个提问点，**6 个已经可跳过**：项目名（位置参数）、同名文件与非空目录（`--overwrite`，两处）、选框架与选变体（`-t`，两处）、是否装依赖（`-i` / `--no-immediate`）。E2E 的「非交互三件套」跑 50 条用例走的就是这条全程无提问的路径。**唯一的洞是包名**（`index.ts:223`，条件是 `derivePackageName()` 的 `needsPrompt`，即 `!isValidPackageName(basename)`，只在目录名推不出合法包名时触发，如 `My App` / `.foo`）。所以两个选项的成本几乎一样，不再是「小 vs 大」的取舍。**新的卡点（仍待 Hubery 定）**：**A** 非 TTY 且需要提问时报人话 + 退 1；**B** = A + 补上包名那个洞（加 `--package-name`，或非 TTY 时直接用 `toValidPackageName()` 的结果不再追问），从此可以宣称「参数齐全就能全程无交互」。当时建议选 B。**2026-09-08 Hubery 选定 B + B1（新增 `--package-name`），已完成**，详见时间轴 | 小 |
 
 ## 已发布 · v1.4.0（2026-09-08）
 
@@ -188,3 +188,17 @@ Hubery 2026-09-21 指派，起因是 `@huberyyang/todo-scripts` 做过同类调�
 | ✅ | CTV-49 | **照搬 todo-scripts 的 TUI 字标** | `main()` 开头打 ANSI Shadow 渲染的 `TODO-VUE` 渐变字标 + `v1.10.0 - HuberyYang` 尾行，观感与 `@huberyyang/todo-scripts` 一致。字标文本与「框顶是否保留版本号」两处由 Hubery 拍板（选 `TODO-VUE` 而非 `CREATE-TODO-VUE`——后者 117 列，绝大多数终端会直接退化成纯文本；框顶去版本号，避免同屏重复）。字体裁成只含 8 个字形的子集，产物 107.3 → 97.8 kB。**CTV-45 的两条 E2E 守卫跟着版本号搬进 `banner.e2e.test.ts`，没有放弃**。详见 [architecture.md](./architecture.md) 的 `src/banner.ts` 一节 | 小 |
 
 ⚠️ **CTV-49 是 2026-09-21 补登记的**，开工时没走维护规则第 2 条（先标 🚧）。根因是那次在 git worktree 里开工，而 `AGENTS.md` 与 `.docs/` 当时都被 `.gitignore` 排除、worktree 里读不到，整个任务做完才发现违反了「非交互三件套不可省 `--no-immediate`」。**已把 `AGENTS.md` 与整个 `.docs/` 都纳入版本管理**，以后 worktree 与新克隆都读得到禁令和索引。
+
+## 已发布 · v1.12.0（2026-09-21）
+
+### 界面 · 品牌观感
+
+| 状态 | ID | 条目 | 说明 | 成本 |
+|:--:|:--|:--|:--|:--:|
+| ✅ | CTV-58 | **`vue-dev` 预设改名并亮出上游仓库** | Hubery 提的。`TypeScript + 工具链` → `Vue Dev Template`，并给它补上 `link` 指向 [`Hub-yang/my-vue-dev-template`](https://github.com/Hub-yang/my-vue-dev-template)，渲染走既有的 `getLabel`，与 Nuxt / Vike 同一套裸 URL 样式（实测两者的转义码同为 `ESC[39m ESC[4m`）。**刻意不加 `↗`**——那个箭头在这份列表里专表「转交给上游脚手架」，`vue-dev` 是内置模板。URL 保持个人账号 `Hub-yang`（那个仓库没跟着迁组织）。新增 1 条钉子，3 个变异 3 个被捕获 | 小 |
+
+### 文档 · README 终端演示
+
+| 状态 | ID | 条目 | 说明 | 成本 |
+|:--:|:--|:--|:--|:--:|
+| ✅ | CTV-57 | **README 加终端演示 GIF** | Hubery 提的。`.github/assets/` 下三件套：`demo.exp`（expect 驱动交互）、`demo-rc.sh`（准备步骤，放在 clear 之前所以不入画）、`record-demo.sh`（串 build → asciinema → agg）。**先试 vhs，放弃了**：它靠无头 Chromium 渲染 xterm.js 截帧，在这台 macOS 上从未走到 ffmpeg，官方自带模板同样失败。改用 asciinema + agg，不依赖浏览器。产物 117K / 9.2s，`.github/` 不在 `files` 里，不进 npm 包 | 中 |

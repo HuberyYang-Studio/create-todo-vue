@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ARGV_OPTIONS, FRAMEWORKS, RENAME_FILES } from '../src/constants'
-import { collectKnownFlags } from '../src/plan'
+import { FRAMEWORKS, RENAME_FILES } from '../src/constants'
+import { CLI_OPTIONS, parserOptions } from '../src/options'
 
 /**
  * `main()` 的单测——CTV-15 拆分之后才可能存在的东西。
@@ -67,16 +67,23 @@ describe('模块入口', () => {
    * 已知参数清单里混进了数组。断言写成**绝对值**而不是「调用前后相等」，因为
    * `isolate: false` 下同文件其它用例可能已经调过 main()，相对比较会一路绿着骗人。
    */
-  it('调用 main() 不会改写 ARGV_OPTIONS', async () => {
+  it('调用 main() 不会改写参数定义', async () => {
     const { main } = await import('../src/index')
     vi.spyOn(console, 'log').mockImplementation(() => {})
 
     await main(['--version'])
     await main(['--help'])
 
-    expect(ARGV_OPTIONS.boolean).toEqual(['help', 'version', 'overwrite', 'immediate'])
-    expect(ARGV_OPTIONS.string).toEqual(['template', 'package-name'])
-    expect(ARGV_OPTIONS.alias).toEqual({ h: 'help', v: 'version', t: 'template', i: 'immediate' })
+    expect(parserOptions()).toStrictEqual({
+      'help': { type: 'boolean', short: 'h' },
+      'version': { type: 'boolean', short: 'v' },
+      'template': { type: 'string', short: 't' },
+      'immediate': { type: 'boolean', short: 'i' },
+      'no-immediate': { type: 'boolean' },
+      'overwrite': { type: 'boolean' },
+      'no-overwrite': { type: 'boolean' },
+      'package-name': { type: 'string' },
+    })
   })
 
   /**
@@ -122,7 +129,7 @@ describe('模块入口', () => {
 
     await main(['--version'])
 
-    for (const flag of collectKnownFlags(ARGV_OPTIONS)) {
+    for (const flag of CLI_OPTIONS.flatMap(o => o.short ? [o.name, o.short] : [o.name])) {
       expect(typeof flag, `已知参数清单里混进了非字符串：${JSON.stringify(flag)}`).toBe('string')
     }
   })

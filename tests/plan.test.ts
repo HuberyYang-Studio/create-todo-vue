@@ -1,12 +1,10 @@
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { ARGV_OPTIONS, FRAMEWORKS, RENAME_FILES } from '../src/constants'
+import { customCommandArgs } from '../src/commands'
+import { FRAMEWORKS, RENAME_FILES } from '../src/constants'
 import {
-  buildCustomCommandArgs,
   buildDoneMessage,
-  collectKnownFlags,
   derivePackageName,
-  findUnknownFlags,
   findVariantCommand,
   isArgPackageNameValid,
   planTemplateFiles,
@@ -15,13 +13,6 @@ import {
   resolvePackageName,
   withPackageName,
 } from '../src/plan'
-
-/**
- * 这些用例钉的是 CTV-15 之前 `init()` 里的既有行为，逐条对着原实现推导，
- * **不是**「应该怎样」。包括几处看着别扭的地方（空串模板名不算无效、
- * TARGET_DIR 只替换第一处、命令名本身不参与替换），那些都是现状，
- * 拆分不许改动它们。
- */
 
 describe('resolveArgTemplate', () => {
   const templates = ['vue-ts', 'vue', 'lit']
@@ -119,7 +110,7 @@ describe('derivePackageName', () => {
  *   忽略」是另一种撒谎。
  * - **非法值报错而不是静默修正**：与 CTV-17 的未知参数校验同一个立场——用户打错了
  *   要告诉他，别替他猜。真想要自动修正的人可以自己不传这个参数。
- * - **空串按非法处理**：`--package-name` 不带值时 mri 会给 `''`（实测），
+ * - **空串按非法处理**：入口会拒绝缺值的 `--package-name`，
  *   那是「用户想传但传漏了」，不是「用户没传」。
  */
 describe('resolvePackageName', () => {
@@ -198,11 +189,11 @@ describe('findVariantCommand', () => {
 
   it('取得 custom 变体的指令', () => {
     expect(findVariantCommand(FRAMEWORKS, 'custom-create-vue'))
-      .toBe('npm create vue@latest TARGET_DIR')
+      .toEqual({ kind: 'create', pkg: 'vue@latest' })
     expect(findVariantCommand(FRAMEWORKS, 'custom-nuxt'))
-      .toBe('npm exec nuxi init TARGET_DIR')
+      .toEqual({ kind: 'exec', pkg: 'nuxi', args: ['init'] })
     expect(findVariantCommand(FRAMEWORKS, 'custom-vike-vue'))
-      .toBe('npm create -- vike@latest --vue TARGET_DIR')
+      .toEqual({ kind: 'create', pkg: 'vike@latest', args: ['--vue'], separator: true })
   })
 
   it('模板名不存在时返回 undefined 而不是抛错', () => {
@@ -212,9 +203,9 @@ describe('findVariantCommand', () => {
   // 原实现是 `f.variants?.length ? f.variants : f`：没有变体的框架本身就是一个可选项。
   it('没有 variants 的框架，其自身的名字也能被命中', () => {
     const frameworks = [
-      { name: 'solo', display: 'Solo', color: (s: string | number) => String(s), customCommand: 'npm exec x TARGET_DIR' },
+      { name: 'solo', display: 'Solo', color: (s: string | number) => String(s), customCommand: { kind: 'exec' as const, pkg: 'x' } },
     ]
-    expect(findVariantCommand(frameworks, 'solo')).toBe('npm exec x TARGET_DIR')
+    expect(findVariantCommand(frameworks, 'solo')).toEqual({ kind: 'exec' as const, pkg: 'x' })
   })
 
   it('框架有 variants 时，框架名本身不是可选项', () => {
@@ -222,49 +213,13 @@ describe('findVariantCommand', () => {
   })
 })
 
-describe('buildCustomCommandArgs', () => {
-  it('拆出命令名与参数，并把 TARGET_DIR 换成目标目录', () => {
-    expect(buildCustomCommandArgs('npm create vue@latest TARGET_DIR', 'my-app')).toEqual({
-      command: 'npm',
-      args: ['create', 'vue@latest', 'my-app'],
-    })
+describe('customCommandArgs', () => {
+  it.each(['我的 项目', 'a$b', 'a&b', 'TARGET_DIR', 'a"b', 'a\'b'])('目录始终是独立参数 %s', (target) => {
+    const command = { kind: 'exec' as const, pkg: 'nuxi', args: ['init', 'single argument'] }
+    expect(customCommandArgs(command, undefined, target)).toEqual(['npm', 'exec', 'nuxi', 'init', 'single argument', target])
   })
-
-  it('保留 -- 这类原样参数', () => {
-    expect(buildCustomCommandArgs('pnpm create vike@latest --vue TARGET_DIR', 'app')).toEqual({
-      command: 'pnpm',
-      args: ['create', 'vike@latest', '--vue', 'app'],
-    })
-  })
-
-  it('多段命令名（deno run -A npm:create-x）只把第一段当命令', () => {
-    expect(buildCustomCommandArgs('deno run -A npm:create-vue TARGET_DIR', 'app')).toEqual({
-      command: 'deno',
-      args: ['run', '-A', 'npm:create-vue', 'app'],
-    })
-  })
-
-  // 原实现用的是 String.prototype.replace，非全局，只换第一处。
-  it('单个参数里出现两次 TARGET_DIR 时只替换第一处', () => {
-    expect(buildCustomCommandArgs('x aTARGET_DIRbTARGET_DIRc', 'D')).toEqual({
-      command: 'x',
-      args: ['aDbTARGET_DIRc'],
-    })
-  })
-
-  // 替换是对 args 逐个做的，命令名（第一段）不参与。
-  it('命令名里的 TARGET_DIR 不会被替换', () => {
-    expect(buildCustomCommandArgs('TARGET_DIR arg', 'D')).toEqual({
-      command: 'TARGET_DIR',
-      args: ['arg'],
-    })
-  })
-
-  it('目标目录会替换到参数中间的位置', () => {
-    expect(buildCustomCommandArgs('x --out=TARGET_DIR/sub', 'app')).toEqual({
-      command: 'x',
-      args: ['--out=app/sub'],
-    })
+  it('为以短横线开头的目录加路径前缀', () => {
+    expect(customCommandArgs({ kind: 'create', pkg: 'vue' }, undefined, '--help')).toEqual(['npm', 'create', 'vue', './--help'])
   })
 })
 
@@ -403,34 +358,34 @@ describe('buildDoneMessage', () => {
 
   it('目标目录在 cwd 之下时，先 cd 再装依赖', () => {
     expect(buildDoneMessage(cwd, path.join(cwd, 'my-app'), 'npm'))
-      .toBe('创建完成，请执行：\n cd my-app\n npm install')
+      .toBe('创建完成，请执行：\n cd my-app\n npm install\n npm run dev')
   })
 
   it('目标就是 cwd 时不打印 cd', () => {
     expect(buildDoneMessage(cwd, cwd, 'npm'))
-      .toBe('创建完成，请执行：\n npm install')
+      .toBe('创建完成，请执行：\n npm install\n npm run dev')
   })
 
   it('路径含空格时给 cd 的参数加引号', () => {
     expect(buildDoneMessage(cwd, path.join(cwd, 'my app'), 'npm'))
-      .toBe('创建完成，请执行：\n cd "my app"\n npm install')
+      .toBe('创建完成，请执行：\n cd \'my app\'\n npm install\n npm run dev')
   })
 
   it('yarn 的安装命令不带 install 子命令', () => {
     expect(buildDoneMessage(cwd, path.join(cwd, 'a'), 'yarn'))
-      .toBe('创建完成，请执行：\n cd a\n yarn')
+      .toBe('创建完成，请执行：\n cd a\n yarn\n yarn dev')
   })
 
   it('pnpm / bun 照常带 install', () => {
     expect(buildDoneMessage(cwd, path.join(cwd, 'a'), 'pnpm'))
-      .toBe('创建完成，请执行：\n cd a\n pnpm install')
+      .toBe('创建完成，请执行：\n cd a\n pnpm install\n pnpm run dev')
     expect(buildDoneMessage(cwd, path.join(cwd, 'a'), 'bun'))
-      .toBe('创建完成，请执行：\n cd a\n bun install')
+      .toBe('创建完成，请执行：\n cd a\n bun install\n bun run dev')
   })
 
   it('cd 的是相对路径，不是绝对路径', () => {
     expect(buildDoneMessage(cwd, path.join(cwd, 'nested', 'app'), 'npm'))
-      .toBe(`创建完成，请执行：\n cd ${path.join('nested', 'app')}\n npm install`)
+      .toBe(`创建完成，请执行：\n cd ${path.join('nested', 'app')}\n npm install\n npm run dev`)
   })
 })
 
@@ -467,77 +422,23 @@ describe('buildDoneMessage · 依赖已安装', () => {
 
   it('不传第四个参数时维持原样——既有调用点一行都不用改', () => {
     expect(buildDoneMessage(cwd, path.join(cwd, 'a'), 'npm'))
-      .toBe('创建完成，请执行：\n cd a\n npm install')
+      .toBe('创建完成，请执行：\n cd a\n npm install\n npm run dev')
   })
 })
 
-describe('collectKnownFlags', () => {
-  it('汇总 boolean 与 string 声明', () => {
-    expect(collectKnownFlags({ boolean: ['help'], string: ['template'] }))
-      .toEqual(['help', 'template'])
+describe('路径提示', () => {
+  it('安全引用 shell 元字符与引号', () => {
+    expect(buildDoneMessage('/w', '/w/中文$&\'x', 'npm')).toContain('cd \'中文$&\'\\\'\'x\'')
+    expect(buildDoneMessage('/w', '/w/-flag', 'npm')).toContain('cd ./-flag')
   })
-
-  it('别名的两侧都算已知——mri 会同时产出短名和全名', () => {
-    const known = collectKnownFlags({ alias: { t: 'template' } })
-    expect(known).toContain('t')
-    expect(known).toContain('template')
-  })
-
-  it('去重：别名指向的名字同时出现在 boolean 里时只留一份', () => {
-    expect(collectKnownFlags({ boolean: ['help'], alias: { h: 'help' } }))
-      .toEqual(['help', 'h'])
-  })
-
-  it('空配置得到空清单', () => {
-    expect(collectKnownFlags({})).toEqual([])
-  })
-
-  it('真实配置覆盖 CLI 的全部参数', () => {
-    const known = collectKnownFlags(ARGV_OPTIONS)
-    for (const name of ['help', 'version', 'overwrite', 'immediate', 'template', 'h', 'v', 't', 'i']) {
-      expect(known, `已知参数清单漏了 ${name}`).toContain(name)
-    }
+  it('windows 给出标明环境的 PowerShell 字面路径', () => {
+    expect(buildDoneMessage('/w', '/w/项目[1]\'x', 'npm', false, 'win32')).toContain('Set-Location -LiteralPath \'项目[1]\'\'x\'')
   })
 })
 
-describe('findUnknownFlags', () => {
-  const known = collectKnownFlags(ARGV_OPTIONS)
-
-  it('全是已知参数时返回空', () => {
-    expect(findUnknownFlags({ _: [], help: true }, known)).toEqual([])
-  })
-
-  it('位置参数 _ 永远不算未知', () => {
-    expect(findUnknownFlags({ _: ['my-app'] }, known)).toEqual([])
-  })
-
-  it('揪出拼错的参数', () => {
-    expect(findUnknownFlags({ _: [], overwirte: true }, known)).toEqual(['overwirte'])
-  })
-
-  it('多个未知参数按用户输入的顺序返回', () => {
-    expect(findUnknownFlags({ _: [], zzz: true, aaa: true }, known)).toEqual(['zzz', 'aaa'])
-  })
-
-  it('大小写敏感——Template 不是 template', () => {
-    expect(findUnknownFlags({ _: [], Template: 'vue' }, known)).toEqual(['Template'])
-  })
-
-  // 下面四条是「不许误报」的守卫，逐条对应实测过的 mri 行为
-  it('不误报：mri 把 -t 展开成 t 和 template 两个键', () => {
-    expect(findUnknownFlags({ _: [], t: 'vue-ts', template: 'vue-ts' }, known)).toEqual([])
-  })
-
-  it('不误报：--no-immediate 产出的是 immediate/i，不是 no-immediate', () => {
-    expect(findUnknownFlags({ _: [], immediate: false, i: false }, known)).toEqual([])
-  })
-
-  it('不误报：-hv 这类合并短参会展开成四个已知键', () => {
-    expect(findUnknownFlags({ _: [], h: true, v: true, help: true, version: true }, known))
-      .toEqual([])
-  })
-
-  it('不误报：`--` 之后的内容进 _，不产生键', () => {
-    expect(findUnknownFlags({ _: ['my-app', '--weird'] }, known)).toEqual([])
-  })
+it.each(['linux', 'win32'] as const)('目录含控制或双向字符时只提示转义路径 %s', (platform) => {
+  const dir = '目录 A🙂\u007F\u0085\u2028\u2029\u202E\u2066\u001B'
+  const result = buildDoneMessage('/a', `/a/${dir}`, 'npm', false, platform)
+  expect(result).toContain('请进入目录 "目录 A🙂\\u007f\\u0085\\u2028\\u2029\\u202e\\u2066\\u001b"')
+  expect(result).not.toMatch(/Set-Location|cd /)
 })

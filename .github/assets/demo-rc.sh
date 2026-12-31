@@ -4,7 +4,7 @@ PS1='$ '
 
 # 画面里打的是真实用法，但 npm 被这个函数接管，转发到本仓库**刚构建出的**
 # bin/index.js。registry 上的版本未必带着当前这版字标，真去 npm 拉会录到一个
-# 看不见它的旧版本；执行的是同一份代码，画面与线上一致。
+# 看不见它的旧版本；真实 npm 分发入口在发布时另行验证。
 npm() {
   if [ "$1 $2" = "create @huberyyang/todo-vue" ]; then
     shift 2
@@ -14,5 +14,5 @@ npm() {
   fi
 }
 
-cd "$(mktemp -d)"
+cd "${CTV_DEMO_PROJECT:?}" || exit 1
 clear

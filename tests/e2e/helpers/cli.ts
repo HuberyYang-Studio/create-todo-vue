@@ -6,12 +6,15 @@ import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { stripVTControlCharacters } from 'node:util'
+import { verificationEnv } from '../../../scripts/lib/verification-env.mjs'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 export const BIN_PATH = path.resolve(REPO_ROOT, 'bin/index.js')
 
 export interface CliResult {
-  exitCode: number
+  exitCode: number | null
+  signal: NodeJS.Signals | null
+  durationMs: number
   /** 已剥掉 ANSI，断言可以直接匹配子串 */
   stdout: string
   /**
@@ -51,7 +54,7 @@ export interface RunCliOptions {
    * 非交互下 clack 的 promise 永不 settle，`await` 之后一行都不执行，于是任何
    * 「选了取消就不该动文件」之类的断言都会假绿——它们通过与那段代码毫无关系。
    */
-  respondAfterStdout?: { after: string, send: string }
+  respondAfterStdout?: { after: string, send: string } | { after: string, send: string }[]
   /**
    * 在 PATH 最前面放一个立刻成功返回的假包管理器。
    *
@@ -70,30 +73,23 @@ export interface RunCliOptions {
   stubPackageManager?: boolean | { exitCode?: number }
 }
 
-/**
- * 假包管理器所在的目录。
- *
- * 建一次、整个 worker 共用，退出时删掉。**不能放进 fixture 目录**——
- * `fixture.tree()` 会把它列出来，那些断言会平白多出几个文件。
- */
-let stubBinDir: string | undefined
-
-function ensureStubBin(pkgManager: string, exitCode: number): string {
-  if (!stubBinDir) {
-    stubBinDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctv-e2e-stub-'))
-    process.on('exit', () => fs.rmSync(stubBinDir!, { recursive: true, force: true }))
-  }
-  // 退出码不同的假包管理器要各占一个目录，否则同名文件会互相覆盖
-  const dir = path.join(stubBinDir, String(exitCode))
-  const bin = path.join(dir, pkgManager)
-  if (!fs.existsSync(bin)) {
-    fs.mkdirSync(dir, { recursive: true })
-    // 把收到的参数原样回显，方便失败时看出到底发了什么命令；
-    // 非零退出时还往 stderr 写一行，模拟真实包管理器的报错
-    const complain = exitCode === 0 ? '' : `echo "[stub ${pkgManager}] 装不上" >&2\n`
-    fs.writeFileSync(bin, `#!/bin/sh\necho "[stub ${pkgManager}] $*"\n${complain}exit ${exitCode}\n`)
-    fs.chmodSync(bin, 0o755)
-  }
+// Vitest worker 结束时不保证触发进程 exit。替身跟随本次调用的临时 HOME 清理。
+function createStubBin(home: string, pkgManager: string, exitCode: number): string {
+  const dir = path.join(home, 'bin')
+  fs.mkdirSync(dir)
+  const bin = path.join(dir, process.platform === 'win32' ? `${pkgManager}.cmd` : pkgManager)
+  // 把收到的参数原样回显，方便失败时看出到底发了什么命令；
+  // 非零退出时还往 stderr 写一行，模拟真实包管理器的报错
+  const stub = path.join(dir, `${pkgManager}.cjs`)
+  fs.writeFileSync(stub, [
+    `console.log('[stub ${pkgManager}]', ...process.argv.slice(2))`,
+    `if (${exitCode}) console.error('[stub ${pkgManager}] 装不上')`,
+    `process.exitCode = ${exitCode}`,
+  ].join('\n'))
+  fs.writeFileSync(bin, process.platform === 'win32'
+    ? `@node "%~dp0${pkgManager}.cjs" %*\r\n`
+    : `#!/bin/sh\nexec node "$0.cjs" "$@"\n`)
+  fs.chmodSync(bin, 0o755)
   return dir
 }
 
@@ -107,26 +103,17 @@ function ensureStubBin(pkgManager: string, exitCode: number): string {
  * - 颜色相关变量决定 picocolors 是否注入 ANSI。虽然下面统一剥了转义码，
  *   但固定住能让失败时打印的输出可读。
  */
-function buildEnv(options: RunCliOptions): NodeJS.ProcessEnv {
+function buildEnv(home: string, options: RunCliOptions): NodeJS.ProcessEnv {
   const pkgManager = options.packageManager === null ? 'npm' : (options.packageManager ?? 'npm')
   const stub = options.stubPackageManager
   const stubDir = stub
-    ? ensureStubBin(String(pkgManager).split('/')[0], typeof stub === 'object' ? stub.exitCode ?? 0 : 0)
+    ? createStubBin(home, String(pkgManager).split('/')[0], typeof stub === 'object' ? stub.exitCode ?? 0 : 0)
     : undefined
 
-  const env: Record<string, string | undefined> = {
-    // stub 目录必须排在最前面，否则会解析到真的包管理器并联网
-    PATH: [stubDir, path.dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin', '/sbin']
-      .filter(Boolean)
-      .join(':'),
-    HOME: process.env.HOME,
-    TMPDIR: process.env.TMPDIR,
-    LANG: 'en_US.UTF-8',
-    NO_COLOR: '1',
-    FORCE_COLOR: '0',
-    TERM: 'dumb',
-    npm_config_user_agent: userAgentFor(options.packageManager ?? 'npm'),
-  }
+  const env = verificationEnv(home)
+  if (stubDir)
+    env.PATH = [stubDir, env.PATH].join(path.delimiter)
+  env.npm_config_user_agent = userAgentFor(options.packageManager ?? 'npm')
 
   if (options.packageManager === null) {
     delete env.npm_config_user_agent
@@ -166,26 +153,30 @@ export function runCli(
   args: string[],
   options: RunCliOptions = {},
 ): Promise<CliResult> {
-  return new Promise((resolve, reject) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ctv-home-'))
+  return new Promise<CliResult>((resolve, reject) => {
     // 两个选项共用同一套「等输出出现再喂字节」的机制，只是喂的内容不同
     const response = options.cancelAfterStdout !== undefined
       ? { after: options.cancelAfterStdout, send: '\u0003' }
       : options.respondAfterStdout
-    const wantsCancel = response !== undefined
+    const responses = Array.isArray(response) ? [...response] : response ? [response] : []
 
+    const started = Date.now()
     const child = spawn(process.execPath, [BIN_PATH, ...args], {
       cwd: fixture.dir,
-      env: buildEnv(options),
-      stdio: [wantsCancel ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-      // 低于 vitest 的用例超时，这样挂住会变成一条带部分输出的可读结果，
-      // 而不是被 vitest 直接杀掉 worker
-      timeout: options.timeoutMs ?? 30_000,
+      env: buildEnv(home, options),
+      stdio: [responses.length ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     })
 
     let stdout = ''
     let stderr = ''
     let timedOut = false
-    let cancelSent = false
+    const timer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null)
+        timedOut = child.kill('SIGKILL')
+    }, options.timeoutMs ?? 30_000)
+    child.once('exit', () => clearTimeout(timer))
+    child.once('error', () => clearTimeout(timer))
 
     // stdio 后两位恒为 'pipe'，这两个流一定存在；首位是动态的，
     // 所以 TS 只能推出 ChildProcess 而不是 ChildProcessWithoutNullStreams
@@ -195,16 +186,13 @@ export function runCli(
     childStdout.on('data', (d) => {
       stdout += d
 
-      if (!wantsCancel || cancelSent) {
+      const next = responses[0]
+      if (!next || !stripVTControlCharacters(stdout).includes(next.after))
         return
-      }
-      if (!stripVTControlCharacters(stdout).includes(response!.after)) {
+      responses.shift()
+      child.stdin!.write(next.send)
+      if (responses.length)
         return
-      }
-      cancelSent = true
-      // \u0003 就是 Ctrl+C 的字节。clack 靠 readline 的 keypress 事件识别它，
-      // 管道下（非 TTY）同样有效——实测确认过。
-      child.stdin!.write(response!.send)
       // 必须收掉：取消分支会跑完并给出退出码，但 stdin 管道只要还开着事件循环就不空，
       // 进程会一直挂到超时
       child.stdin!.end()
@@ -213,27 +201,28 @@ export function runCli(
     childStderr.on('data', d => (stderr += d))
     child.on('error', reject)
     child.on('close', (code, signal) => {
-      // spawn 的 timeout 到点是发信号杀进程，没有独立的 timedOut 标志
-      timedOut = signal === 'SIGTERM'
+      clearTimeout(timer)
       resolve({
-        exitCode: code ?? (timedOut ? -1 : 0),
+        exitCode: code,
+        signal,
+        durationMs: Date.now() - started,
         stdout: stripVTControlCharacters(stdout),
         stdoutRaw: stdout,
         stderr: stripVTControlCharacters(stderr),
         timedOut,
       })
     })
-  })
+  }).finally(() => fs.rmSync(home, { recursive: true, force: true }))
 }
 
 /** 失败时把 fixture 路径、文件树和完整输出一起抛出来，省去二次复现 */
 export function assertOk(result: CliResult, fixture: Fixture): void {
-  if (result.exitCode === 0 && !result.timedOut) {
+  if (result.exitCode === 0 && result.signal === null && !result.timedOut) {
     return
   }
 
   throw new Error(
-    `CLI 退出码 ${result.exitCode}（期望 0）${result.timedOut ? ' [超时]' : ''}\n`
+    `CLI 退出码 ${result.exitCode}，信号 ${result.signal}，耗时 ${result.durationMs}ms（期望 0）${result.timedOut ? ' [超时]' : ''}\n`
     + `fixture: ${fixture.dir}\n`
     + `--- stdout ---\n${result.stdout}\n`
     + `--- stderr ---\n${result.stderr}\n`

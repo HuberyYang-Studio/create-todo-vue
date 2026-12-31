@@ -1,6 +1,22 @@
 html {
+  --focus-ring-color: #0f172a;
   background: $base-color;
   &.dark {
+    --focus-ring-color: #5eead4;
     background: #000;
+  }
+}
+
+// Prism 会给代码块加 tabindex，让键盘用户可以横向滚动。
+:where(a, button, pre[tabindex]):focus-visible {
+  outline: 3px solid var(--focus-ring-color);
+  outline-offset: 4px;
+}
+
+// 强制颜色模式会把遮罩的背景也换成页面底色，只让图标自己使用系统文字色。
+@media (forced-colors: active) {
+  [icon-btn] > span {
+    forced-color-adjust: none;
+    color: CanvasText;
   }
 }

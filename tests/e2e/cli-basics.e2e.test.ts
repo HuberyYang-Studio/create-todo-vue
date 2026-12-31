@@ -50,7 +50,7 @@ describe('命令行基础行为', () => {
   // 而不是放宽成「有目录的才检查」（那样内置模板漏掉目录就再也没人管了）。
   it('帮助里列出的模板都是有效模板名，内置的那些都有真实目录', async () => {
     const result = await runCli(fixture, ['--help'])
-    const listed = result.stdout.split('可用模板:')[1].split(/\s+/).filter(Boolean)
+    const listed = result.stdout.split('可用模板:')[1].replace('内置模板:', '').replace('外部脚手架:', '').split(/\s+/).filter(Boolean)
 
     expect(listed.length).toBe(TEMPLATES.length)
     for (const name of listed) {
@@ -121,26 +121,188 @@ describe('命令行基础行为', () => {
     expect(fixture.exists('x')).toBe(false)
   })
 
-  /**
-   * CTV-02 的回归钉子：抛出来的异常必须被顶层兜住、首屏是 clack 格式的一行，
-   * 而不是 unhandled rejection 的 node 内部栈。
-   *
-   * ⚠️ 这条用例的场景是**特意挑的**。它原本用的是「目标名就是一个已存在的文件」，
-   * 而 CTV-20 把那条路径改成了给人话 + 正常退出，于是它不再抛异常——再留在那儿
-   * 就等于悄悄丢掉 CTV-02 的唯一 E2E 触发点。换成「父级路径段是个文件」：
-   * `taken/sub` 里 `taken` 是文件，CTV-20 的判断认定 `taken/sub` 不存在（确实不存在），
-   * 一路走到 `mkdirSync` 才炸 ENOTDIR，兜底照样要接住它。
-   */
-  it('创建目录的父级路径段是个文件时，给出可读报错并以非零码退出', async () => {
-    fixture.write('taken', '我是文件，不是目录')
-
+  it('父路径是文件时说明如何修正，保留原件', async () => {
+    fixture.write('taken', '原件')
     const result = await runCli(fixture, ['taken/sub', '-t', 'vue-ts', '--overwrite', '--no-immediate'])
-
     expect(result.exitCode).toBe(1)
-    // 首屏是 clack 格式的一行错误信息，不是 node 内部栈
-    const firstErrorLine = result.stdout.split('\n').find(l => l.includes('ENOTDIR'))
-    expect(firstErrorLine).toBeDefined()
-    expect(firstErrorLine).not.toContain('node:internal')
+    expect(result.stdout).toMatch(/ENOTDIR.*taken/)
+    expect(result.stdout).toContain('更换目标目录')
+    expect(result.stderr).not.toContain('    at ')
+    expect(fixture.read('taken')).toBe('原件')
+  })
+
+  it('超长路径给出缩短建议，收框并恢复光标', async () => {
+    const name = 'long-project-'.repeat(30)
+    const result = await runCli(fixture, [name, '-t', 'vue', '--package-name=demo', '--no-immediate'])
+    expect(result.exitCode).toBe(1)
+    expect(result.stdout).toContain('ENAMETOOLONG')
+    expect(result.stdout).toContain('缩短项目名称')
+    expect(result.stdout).toContain('long-project-')
+    expect(result.stdout).not.toContain(name)
+    expect(result.stdout.trimEnd().endsWith('└  已中止')).toBe(true)
+    expect(result.stdoutRaw).toContain('\u001B[?25h')
+    expect(result.stderr).not.toContain('    at ')
+    expect(fixture.tree()).toEqual([])
+  })
+
+  it.each([
+    ['disk', 'ENOSPC', ['回滚 1', 'TypeError: 撤销 b', '回滚 2', 'TypeError: 撤销 a']],
+    ['permission', 'EPERM', ['写入', 'TypeError: 主因']],
+    ['shared', '主因', ['写入', 'TypeError: 主因']],
+    ['all', '主因', ['写入', 'TypeError: 主因', '回滚 1', 'TypeError: 撤销 b', '回滚 2', 'TypeError: 撤销 a']],
+  ] as const)('收框后输出未知异常栈，保留每份原件 %s', async (mode, reason, stacks) => {
+    for (const name of ['a', 'b'])
+      fixture.write(`broken/${name}`, name)
+    // stdout 和 stderr 是两条管道，在子进程写出时记录先后，避免按父进程收到的顺序猜测。
+    fixture.write('error.cjs', `
+      const fs = require('node:fs'), path = require('node:path')
+      const copy = fs.copyFileSync, move = fs.renameSync, main = new TypeError('主因')
+      const mode = ${JSON.stringify(mode)}
+      for (const stream of [process.stdout, process.stderr]) {
+        const write = stream.write.bind(stream)
+        stream.write = (chunk, ...args) => {
+          if (String(chunk).includes('已中止')) fs.appendFileSync('order', 'close')
+          if (stream === process.stderr && String(chunk).includes('TypeError:')) fs.appendFileSync('order', 'stack')
+          return write(chunk, ...args)
+        }
+      }
+      fs.copyFileSync = (src, dest, ...rest) => {
+        if (path.basename(path.dirname(dest)) !== 'broken') return copy(src, dest, ...rest)
+        throw mode === 'disk' ? Object.assign(new Error('disk'), { code:'ENOSPC', syscall:'copyfile' }) : main
+      }
+      fs.renameSync = (src, dest) => {
+        if (path.basename(path.dirname(src)) !== 'backup') return move(src, dest)
+        if (mode === 'shared') throw main
+        if (mode === 'permission') throw Object.assign(new Error('deny'), { code:'EPERM', syscall:'rename' })
+        throw new TypeError('撤销 ' + path.basename(src))
+      }
+    `)
+    const result = await runCli(fixture, ['broken', '-t', 'vue', '--overwrite', '--no-immediate'], {
+      env: { NODE_OPTIONS: '--require ./error.cjs' },
+    })
+    expect(result.exitCode).toBe(1)
+    expect(result.stdout).toContain(reason)
+    expect(result.stdout).toContain('自动恢复未完成')
+    expect(result.stdout.trimEnd().endsWith('└  已中止')).toBe(true)
+    expect(result.stdoutRaw).toContain('\u001B[?25h')
+    for (const name of ['a', 'b']) {
+      const file = fixture.tree().find(file => file.endsWith(`/backup/${name}`))
+      expect(file).toBeDefined()
+      expect(fixture.read(file!)).toBe(name)
+    }
+    expect(fixture.read('order')).toBe(`close${'stack'.repeat(stacks.length / 2)}`)
+    expect(result.stderr.match(/^TypeError: .+\r?\n +at /gm)).toHaveLength(stacks.length / 2)
+    let offset = -1
+    for (const text of stacks) {
+      const next = result.stderr.indexOf(text)
+      expect(next).toBeGreaterThan(offset)
+      offset = next
+    }
+    expect(result.stderr).not.toMatch(/Error: (disk|deny)/)
+  })
+
+  it('真实落盘保留目录原文，只在提示中转义双向控制符', async () => {
+    const name = '演示🙂\u202Eapp'
+    const result = await runCli(fixture, [name, '-t', 'vue', '--package-name', 'demo', '--no-immediate'])
+    expect(result.exitCode).toBe(0)
+    expect(fixture.readJson(`${name}/package.json`).name).toBe('demo')
+    expect(result.stdoutRaw).not.toContain('\u202E')
+    expect(result.stdout).toContain('请进入目录 "演示🙂\\u202eapp"')
+
+    const refused = await runCli(fixture, [name, '-t', 'custom-create-vue'], { stubPackageManager: true })
+    expect(refused.exitCode).toBe(1)
+    expect(refused.stdoutRaw).not.toContain('\u202E')
+    expect(refused.stdout).toContain('未转交')
+    expect(refused.stdout).toContain('\\u202e')
+  })
+
+  it.each(['inspect', 'write', 'rollback', 'cleanup'])('未分类系统异常保留栈且转义两个路径 %s', async (stage) => {
+    fixture.write('broken/keep', '原件')
+    fixture.write('missing.cjs', `
+      const fs = require('node:fs'), path = require('node:path')
+      const fail = () => fs.renameSync('不存在\\u202e原件', '目标\\u2029位置')
+      const stage = ${JSON.stringify(stage)}
+      const stat = fs.lstatSync, copy = fs.copyFileSync
+      fs.lstatSync = (file, ...args) => stage === 'inspect' && path.basename(file) === 'broken' ? fail() : stat(file, ...args)
+      fs.copyFileSync = (src, dest, ...args) => {
+        if (path.basename(path.dirname(dest)) === 'broken') {
+          if (stage === 'write') fail()
+          if (stage === 'rollback') {
+            const move = fs.renameSync
+            fs.renameSync = () => move('不存在\\u202e原件', '目标\\u2029位置')
+            throw Object.assign(new Error('disk'), { code:'ENOSPC', syscall:'copyfile' })
+          }
+        }
+        return copy(src, dest, ...args)
+      }
+      if (stage === 'cleanup') fs.rmSync = fail
+    `)
+    const result = await runCli(fixture, ['broken', '-t', 'vue', '--overwrite', '--no-immediate'], {
+      env: { NODE_OPTIONS: '--require ./missing.cjs' },
+    })
+    expect(result.exitCode).toBe(stage === 'cleanup' ? 0 : 1)
+    expect(result.stderr).toMatch(/ENOENT[\s\S]*\n +at /)
+    for (const output of stage === 'cleanup' ? [result.stderr] : [result.stdoutRaw, result.stderr]) {
+      expect(output).not.toMatch(/[\u202E\u2029]/)
+      expect(output).toContain('不存在\\u202e原件')
+      expect(output).toContain('目标\\u2029位置')
+    }
+  })
+
+  it('回滚后仍然保留内部异常的堆栈', async () => {
+    fixture.write('broken/keep', '原件')
+    fixture.write('error.cjs', `
+      const fs = require('node:fs')
+      const copy = fs.copyFileSync
+      fs.copyFileSync = (from, to, ...args) => {
+        if (require('node:path').basename(require('node:path').dirname(to)) === 'broken')
+          throw Object.assign(new TypeError('内部异常'), { code: 'EPERM' })
+        return copy(from, to, ...args)
+      }
+    `)
+    const result = await runCli(fixture, ['broken', '-t', 'vue', '--overwrite', '--no-immediate'], {
+      env: { NODE_OPTIONS: '--require ./error.cjs' },
+    })
+    expect(result.exitCode).toBe(1)
+    expect(result.stdout).toContain('恢复原有内容')
+    expect(result.stderr).toMatch(/TypeError: 内部异常\s+at /)
+    expect(fixture.read('broken/keep')).toBe('原件')
+  })
+
+  it.each([
+    ['ENAMETOOLONG', '缩短项目名称'],
+    ['ENOTDIR', '更换目标目录'],
+    ['EROFS', '可写目录'],
+    ['ENOSPC', '释放存储空间'],
+    ['EACCES', '读写权限'],
+    ['EPERM', '占用'],
+    ['EXDEV', '同一文件系统'],
+    ['ENOENT', null],
+    ['EUNKNOWN', null],
+  ])('文件系统错误 %s 仅为已识别原因隐藏堆栈', async (code, hint) => {
+    fixture.write('error.cjs', `
+      const fs = require('node:fs')
+      const stat = fs.lstatSync
+      fs.lstatSync = (file, ...args) => {
+        if (require('node:path').basename(file) === 'broken')
+          throw Object.assign(new Error('模拟异常'), { code: '${code}', syscall: 'lstat', path: 'bad\\nfile', dest: 'destination' })
+        return stat(file, ...args)
+      }
+    `)
+    const result = await runCli(fixture, ['broken', '-t', 'vue', '--no-immediate'], {
+      env: { NODE_OPTIONS: '--require ./error.cjs' },
+    })
+    expect(result.exitCode).toBe(1)
+    if (hint) {
+      expect(result.stdout).toContain(code)
+      expect(result.stdout).toContain(hint)
+      expect(result.stdout).toContain('目标路径：destination')
+      expect(result.stdout).toContain('"bad\\nfile"')
+      expect(result.stderr).not.toContain('    at ')
+    }
+    else {
+      expect(result.stderr).toMatch(/Error: 模拟异常\s+at /)
+    }
   })
 })
 

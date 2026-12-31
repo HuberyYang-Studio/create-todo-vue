@@ -13,19 +13,37 @@ for bin in asciinema agg expect; do
 done
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-cast="$(mktemp -t ctv-demo)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/ctv-demo.XXXXXXXX")"
+output=''
+cleanup() {
+  if [[ -n "$output" ]]; then
+    rm -f -- "$output"
+  fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+cast="$work/demo.cast"
+export CTV_DEMO_REPO="$repo" CTV_DEMO_PROJECT="$work/project"
+mkdir "$CTV_DEMO_PROJECT"
 
 # 录的是本地构建产物，先保证它跟当前源码一致
 (cd "$repo" && pnpm build >/dev/null)
 
 # 120 列不是随手定的：resolveBannerMode() 在列宽 < 72（BANNER_MIN_WIDTH）时
 # 退化成 plain，渐变字标根本不出现。28 行是刚好装下整个流程的高度。
-asciinema rec --window-size 120x28 --overwrite \
-  -c "expect $repo/.github/assets/demo.exp $repo $repo/.github/assets/demo-rc.sh" \
+asciinema rec --return --window-size 120x28 --overwrite \
+  -c 'expect "$CTV_DEMO_REPO/.github/assets/demo.exp" "$CTV_DEMO_REPO" "$CTV_DEMO_REPO/.github/assets/demo-rc.sh"' \
   "$cast"
 
+# 同一文件系统内替换，录制或渲染失败时保留原 GIF。
+output="$(mktemp "$repo/.github/assets/.demo.XXXXXXXX")"
 agg --font-size 16 --theme dracula --idle-time-limit 1.2 --last-frame-duration 3 \
-  "$cast" "$repo/.github/assets/demo.gif"
-
-rm -f "$cast"
+  "$cast" "$output"
+test -s "$output"
+chmod 644 "$output"
+mv -f -- "$output" "$repo/.github/assets/demo.gif"
+output=''
 echo "已生成 .github/assets/demo.gif"

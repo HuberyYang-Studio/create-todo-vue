@@ -1,5 +1,8 @@
+import type { CustomCommand } from '../commands'
 import colors from 'picocolors'
-import { renderTemplateList } from '../help'
+import devTemplate from '../../template-vue-dev/package.json'
+import { renderTemplateGroups } from '../help'
+import { renderOptions } from '../options'
 
 type ColorFunc = (st: string | number) => string
 
@@ -8,7 +11,8 @@ export interface FrameworkVariant {
   display: string
   link?: `https://${string}`
   color: ColorFunc
-  customCommand?: string
+  customCommand?: CustomCommand
+  hint?: string
 }
 interface Framework {
   name: string
@@ -19,27 +23,12 @@ interface Framework {
 
 const { green, yellow, blue, cyan, redBright, greenBright } = colors
 
+export const DEV_NODE_RANGE = devTemplate.engines.node
 export const DEFAULT_TARGET_DIR = 'vue-project'
 
 /** 本 CLI 在 npm 上的包名，头部字标的版本号链到它的包页 */
 export const PKG_NAME = '@huberyyang/create-todo-vue'
-export const REPO_URL = 'https://github.com/HuberyYang-Space/create-todo-vue'
-
-/**
- * mri 的解析配置。
- *
- * 提成常量是为了让「已知参数清单」由它**派生**（见 `plan.ts` 的 `collectKnownFlags`），
- * 而不是另抄一份名单。未知参数校验一旦用手抄名单，加一个新 flag 就会被自己的校验拒掉，
- * 而这个仓库已经因为「同一份清单手写多遍」栽过一次（CTV-05 的模板清单三处漂移）。
- *
- * 加删参数只改这里，`HELP_MESSAGE` 里对应的一行也要跟着改——
- * `tests/constants.test.ts` 有断言盯着两者不许脱节。
- */
-export const ARGV_OPTIONS = {
-  boolean: ['help', 'version', 'overwrite', 'immediate'],
-  alias: { h: 'help', v: 'version', t: 'template', i: 'immediate' },
-  string: ['template', 'package-name'],
-}
+export const REPO_URL = 'https://github.com/HuberyYang-Studio/create-todo-vue'
 
 export const FRAMEWORKS: Framework[] = [
   {
@@ -66,11 +55,13 @@ export const FRAMEWORKS: Framework[] = [
     variants: [
       {
         name: 'vue-ts',
+        hint: '轻量 Vue 项目，使用 TypeScript',
         display: 'TypeScript',
         color: blue,
       },
       {
         name: 'vue',
+        hint: '轻量 Vue 项目，使用 JavaScript',
         display: 'JavaScript',
         color: yellow,
       },
@@ -84,6 +75,7 @@ export const FRAMEWORKS: Framework[] = [
       // 本项是内置模板，加了会误导。
       {
         name: 'vue-dev',
+        hint: `路由、自动导入与提交检查，Node.js ${DEV_NODE_RANGE}`,
         display: 'Vue Dev Template',
         link: 'https://github.com/Hub-yang/my-vue-dev-template',
         color: cyan,
@@ -92,21 +84,21 @@ export const FRAMEWORKS: Framework[] = [
         name: 'custom-create-vue',
         display: 'Official Vue Starter ↗',
         color: green,
-        customCommand: 'npm create vue@latest TARGET_DIR',
+        customCommand: { kind: 'create', pkg: 'vue@latest' },
       },
       {
         name: 'custom-nuxt',
         display: 'Nuxt ↗',
         link: 'https://nuxt.com',
         color: greenBright,
-        customCommand: 'npm exec nuxi init TARGET_DIR',
+        customCommand: { kind: 'exec', pkg: 'nuxi', args: ['init'] },
       },
       {
         name: 'custom-vike-vue',
         display: 'Vike ↗',
         link: 'https://vike.dev',
         color: greenBright,
-        customCommand: 'npm create -- vike@latest --vue TARGET_DIR',
+        customCommand: { kind: 'create', pkg: 'vike@latest', separator: true, args: ['--vue'] },
       },
     ],
   },
@@ -134,25 +126,27 @@ export const FRAMEWORKS: Framework[] = [
  *
  * 「可用模板」那一块**由 `FRAMEWORKS` 派生**（CTV-16），不再手写——加删模板时
  * 它自动跟上，CTV-05 那类漂移在结构上不可能再发生。
- *
- * 「参数」那一块仍是手写的，那属于另一件事（参数元数据外置），
- * 且已有 `ARGV_OPTIONS ↔ HELP_MESSAGE` 的双向断言盯着（见 tests/constants.test.ts）。
  */
 export const HELP_MESSAGE = `\
-用法: @huberyyang/create-todo-vue [参数]... [目录]
+用法: create-todo-vue [目录] [参数]
 
-快速创建vue模板
+快速创建轻量 Vue 项目或预配置开发工具的 Vue 工程，也支持 Vanilla 和 Lit。
+
+示例:
+  create-todo-vue
+  create-todo-vue my-app -t vue-ts
+  create-todo-vue my-app -t vue-ts --no-immediate
+  create-todo-vue my-app -t vue-dev -i
+
+新项目无需 --overwrite。重建会删除除顶层 .git 以外的所有原文件。
+外部脚手架只接受不存在的路径或完全空的目录，包名和安装由上游管理。
+vue-dev 包含路由、自动导入和提交检查，需要 Node.js ${DEV_NODE_RANGE}。
 
 参数:
-  -h, --help                            查看帮助
-  -v, --version                         查看版本号
-  -t, --template                        指定模板
-  -i, --immediate                       创建后立即安装依赖
-  --overwrite                           是否覆盖创建
-  --package-name                        指定 package.json 的 name
+${renderOptions()}
 
 可用模板:
-${renderTemplateList(FRAMEWORKS)}`
+${renderTemplateGroups(FRAMEWORKS)}`
 
 export const TEMPLATES = FRAMEWORKS.flatMap((f) => {
   if (f.variants?.length)

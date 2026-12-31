@@ -12,8 +12,9 @@
  * 折行位置也是手挑的）。复刻那些就得把随意决定重新编码成数据，正是本条目要消灭的。
  */
 
-/** 渲染只需要名字，`display` / `link` / `customCommand` 都跟这份清单无关 */
+/** 只按是否存在上游命令分组，不依赖命令内部结构 */
 export interface RenderableVariant {
+  customCommand?: unknown
   name: string
 }
 
@@ -68,4 +69,16 @@ export function renderTemplateList(
       return lines.map(line => f.color(line)).join('\n')
     })
     .join('\n')
+}
+
+export function renderTemplateGroups(frameworks: RenderableFramework[]) {
+  function select(external: boolean) {
+    return frameworks.flatMap((framework) => {
+      if (!framework.variants?.length)
+        return external ? [] : [framework]
+      const variants = framework.variants.filter(item => Boolean(item.customCommand) === external)
+      return variants.length ? [{ ...framework, variants }] : []
+    })
+  }
+  return ['内置模板:', renderTemplateList(select(false)), '', '外部脚手架:', renderTemplateList(select(true))].join('\n')
 }

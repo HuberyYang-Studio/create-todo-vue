@@ -1,5 +1,8 @@
+import type { CustomCommand } from './commands'
 import path from 'node:path'
-import { getInstallCommand, getRunCommand, isValidPackageName } from './utils'
+import { getInstallCommand, getRunCommand } from './commands'
+import { displayPath, hasUnsafeCharacters } from './display'
+import { isValidPackageName } from './utils'
 
 /**
  * 纯决策层。
@@ -22,7 +25,7 @@ export type FileAction
 /** 能被 `-t` 命中的最小结构：内置变体和框架自身都满足 */
 export interface VariantLike {
   name: string
-  customCommand?: string
+  customCommand?: CustomCommand
 }
 
 export interface FrameworkLike extends VariantLike {
@@ -116,30 +119,11 @@ export function resolvePackageName(
 export function findVariantCommand(
   frameworks: FrameworkLike[],
   template: string,
-): string | undefined {
+): CustomCommand | undefined {
   const { customCommand } = frameworks
     .flatMap<VariantLike>(f => f.variants?.length ? f.variants : f)
     .find(v => v.name === template) ?? {}
   return customCommand
-}
-
-/**
- * 把完整的 custom 指令拆成可交给 spawn 的命令与参数
- *
- * 替换只对参数做，命令名（第一段）不参与；且用的是非全局的 String.replace，
- * 单个参数里出现两次 TARGET_DIR 时只换第一处。两点都与原实现一致。
- * @param {string} fullCommand - 已按包管理器改写过的完整指令
- * @param {string} targetDir - 用来替换 TARGET_DIR 的目标目录
- */
-export function buildCustomCommandArgs(
-  fullCommand: string,
-  targetDir: string,
-): { command: string, args: string[] } {
-  const [command, ...args] = fullCommand.split(' ')
-  return {
-    command,
-    args: args.map(a => a.replace('TARGET_DIR', targetDir)),
-  }
 }
 
 /**
@@ -202,82 +186,36 @@ export function withPackageName(pkgText: string, name: string): string {
   return `${JSON.stringify(pkg, null, 2)}\n`
 }
 
-/**
- * 拼出收尾提示
- *
- * 两种形态只差首行措辞和末行命令，`cd` 那半边的规则完全共用：
- *
- * | `installed` | 首行 | 末行 |
- * |---|---|---|
- * | `false`（默认） | 创建完成，请执行： | `npm install` |
- * | `true` | 依赖安装完成，请执行： | `npm run dev` |
- *
- * `installed` 默认 `false` 是刻意的：既有调用点与既有测试因此一行都不用改，
- * 「原有断言全绿」才继续是个干净的信号（CTV-21）。
- * @param {string} cwd - 当前工作目录
- * @param {string} root - 生成的项目根目录
- * @param {string} pkgManager - 包管理器名
- * @param {boolean} installed - 依赖是否已经装好；true 时末行给启动命令而不是安装命令
- */
+function directoryHint(dir: string, platform: NodeJS.Platform) {
+  if (hasUnsafeCharacters(dir))
+    return `请进入目录 ${displayPath(dir)}`
+  if (platform === 'win32')
+    return `PowerShell：\n Set-Location -LiteralPath '${dir.replaceAll('\'', '\'\'')}'`
+  const value = dir.startsWith('-') ? `./${dir}` : dir
+  return /^[\w./-]+$/.test(value) ? `cd ${value}` : `cd '${value.replaceAll('\'', '\'\\\'\'')}'`
+}
+
 export function buildDoneMessage(
   cwd: string,
   root: string,
   pkgManager: string,
   installed = false,
+  platform: NodeJS.Platform = 'linux',
 ): string {
-  const cdProjectName = path.relative(cwd, root)
-  let doneMessage = installed ? '依赖安装完成，请执行：' : '创建完成，请执行：'
-  if (cwd !== root) {
-    doneMessage += `\n cd ${cdProjectName.includes(' ') ? `"${cdProjectName}"` : cdProjectName}`
-  }
-  const command = installed
-    ? getRunCommand(pkgManager, 'dev')
-    : getInstallCommand(pkgManager)
-  doneMessage += `\n ${command.join(' ')}`
-  return doneMessage
+  const dir = path.relative(cwd, root)
+  const lines = [installed ? '依赖安装完成，请执行：' : '创建完成，请执行：']
+  if (dir)
+    lines.push(directoryHint(dir, platform))
+  if (!installed)
+    lines.push(getInstallCommand(pkgManager).join(' '))
+  lines.push(getRunCommand(pkgManager, 'dev').join(' '))
+  return lines.join('\n ')
 }
 
-/** `mri` 解析配置里与「参数名」有关的部分 */
-export interface ArgvOptions {
-  boolean?: readonly string[]
-  string?: readonly string[]
-  alias?: Readonly<Record<string, string>>
-}
-
-/**
- * 由 mri 配置派生出全部合法参数名
- *
- * 别名的**两侧**都要算已知：mri 解析 `-t vue` 会同时产出 `t` 和 `template` 两个键，
- * 只收其中一边会让合法输入被误判成未知参数。
- * @param {ArgvOptions} options - mri 的解析配置
- * @returns 去重后的参数名清单
- */
-export function collectKnownFlags(options: ArgvOptions): string[] {
-  const alias = options.alias ?? {}
-  return [...new Set([
-    ...options.boolean ?? [],
-    ...options.string ?? [],
-    ...Object.values(alias),
-    ...Object.keys(alias),
-  ])]
-}
-
-/**
- * 找出 mri 解析结果里不在已知清单中的参数
- *
- * mri 会静默吞掉未声明的 flag——`--overwirte` 拼错时不但不报错，还会把紧跟其后的
- * 位置参数当成它的值吃掉（实测：`--overwirte my-app` 得到 `{overwirte: 'my-app'}`，
- * `_` 是空的），于是项目名也一并丢了。这个函数把那种输入变成可报错的信号。
- * @param {object} parsed - mri 的解析结果。这里只取 `Object.keys`，所以用 `object` 就够——
- * mri 返回的 `Argv<T>` 没有索引签名，收 `Record<string, unknown>` 会逼调用点硬转型
- * @param {readonly string[]} known - 合法参数名清单
- * @returns 未知参数名，保持用户输入的先后顺序
- */
-export function findUnknownFlags(
-  parsed: object,
-  known: readonly string[],
-): string[] {
-  const allowed = new Set(known)
-  // '_' 是 mri 存放位置参数的固定键，不是 flag
-  return Object.keys(parsed).filter(name => name !== '_' && !allowed.has(name))
+/** 内置计划需要继续收集创建参数，外部计划只传递上游命令。 */
+export function planTemplate(frameworks: FrameworkLike[], template: string) {
+  const command = findVariantCommand(frameworks, template)
+  return command
+    ? { kind: 'external' as const, command }
+    : { kind: 'builtin' as const, template }
 }

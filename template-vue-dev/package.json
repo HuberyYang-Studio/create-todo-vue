@@ -3,15 +3,19 @@
   "type": "module",
   "version": "0.0.0",
   "private": true,
+  "engines": {
+    "node": "^22.22.2 || >=24.15.0"
+  },
   "scripts": {
-    "dev": "vite --open",
+    "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
     "tscheck": "vue-tsc --noEmit",
     "preview": "vite preview",
     "lint": "eslint",
     "lint:fix": "eslint --fix",
     "taze": "npx taze major -r",
-    "prepare": "husky",
+    "prepare": "node scripts/prepare-husky.mjs",
+    "hooks:install": "node scripts/prepare-husky.mjs --manual",
     "commitlint": "commitlint --edit"
   },
   "dependencies": {
@@ -48,5 +52,17 @@
     "vite": "^8.2.2",
     "vite-plugin-vue-devtools": "^8.2.1",
     "vue-tsc": "^3.3.11"
+  },
+  "overrides": {
+    "micromark-extension-math@3": {
+      "katex": "^0.19.4"
+    },
+    "oxfmt@0.35": {
+      "tinypool": "2.1.2"
+    },
+    "svgo@3": {
+      "css-select": "^7.0.0",
+      "css-what": "^8.1.0"
+    }
   }
 }

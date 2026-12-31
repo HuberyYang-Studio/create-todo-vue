@@ -1,12 +1,10 @@
-# pnpm 11 起，原本写在 package.json "pnpm" 字段里的设置迁到了这里。
-# 这个文件没有 packages 字段，不是 monorepo 声明，纯粹用来放这一条配置。
-#
-# 刻意**只有** allowBuilds 一条。`@antfu/eslint-config` 带的 eslint-plugin-pnpm
-# 还会强制要求 minimumReleaseAgeExcludePrune / shellEmulator / trustPolicy 三条，
-# 但 trustPolicy: no-downgrade 会让这个模板的 `pnpm install` 直接退出码 1
-# （2026-09-10 实测 ERR_PNPM_TRUST_DOWNGRADE，semver@6.3.1 经
-# vite-plugin-vue-devtools → vite-plugin-vue-inspector → @babel/core 传递进来）。
-# 让 lint 变绿的代价是让装依赖变红，那笔账不划算——改为在 eslint.config.ts 里
-# 关掉 pnpm/yaml-enforce-settings，理由写在那边。
+# pnpm 11 不读取 npm 的 overrides。上游支持修复版后，两处一起移除对应条目。
+overrides:
+  micromark-extension-math@3>katex: ^0.19.4
+  oxfmt@0.35>tinypool: 2.1.2
+  svgo@3>css-select: ^7.0.0
+  svgo@3>css-what: ^8.1.0
+
+# trustPolicy 曾导致安装失败，相关规则见 eslint.config.ts。
 allowBuilds:
   '@parcel/watcher': false

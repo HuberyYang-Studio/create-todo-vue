@@ -15,7 +15,7 @@ set repo   [lindex $argv 0]
 set rcfile [lindex $argv 1]
 
 set stty_init "cols 120 rows 30"
-set timeout 30
+set timeout 15
 
 # 逐字发送，让画面看起来是人在敲，而不是整行瞬间出现
 proc slow_type {s} {
@@ -26,6 +26,7 @@ proc slow_type {s} {
 }
 
 spawn -noecho env REPO=$repo BASH_SILENCE_DEPRECATION_WARNING=1 bash --rcfile $rcfile -i
+expect_before timeout { exit 1 }
 
 # rcfile 收尾会 clear，等提示符出现再开始
 expect "$ "
@@ -57,6 +58,8 @@ send "\r"
 expect "安装依赖"
 sleep 1.0
 send "n"
+expect "程序结束"
+expect "$ "
 sleep 0.6
-
+send "\004"
 expect eof

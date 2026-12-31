@@ -1,5 +1,9 @@
 import type { Readable } from 'node:stream'
 import process from 'node:process'
+import { Transform } from 'node:stream'
+import { StringDecoder } from 'node:string_decoder'
+import { text } from '@clack/prompts'
+import { unicodeEscape } from './display'
 
 /**
  * 交互可用性判定。
@@ -78,5 +82,63 @@ export async function ask<T>(
     // 走到这里时 EOF 那条路径上的 once 监听已经自行摘掉了，重复 off 是安全的空操作。
     stdin.off('end', onEnd)
     stdin.off('close', onEnd)
+  }
+}
+
+interface TextQuestion {
+  message: string
+  defaultValue: string
+  placeholder: string
+  validate: (value: string | undefined) => string | undefined
+}
+
+// readline 在普通终端会把 U+2028/U+2029 当成换行，丢掉路径前缀。
+// 先转义再让 clack 排版。私用标记本身也转义，保证用户键入的字面 \uXXXX 永不参与解码。
+export async function askText(options: TextQuestion, step: string, hint: string) {
+  const decoder = new StringDecoder()
+  const escapes = new Map<string, string>()
+  const tokenPattern = /\uE000(?:u[\da-f]{4})?/gu
+  const input = new Transform({
+    transform(chunk, _, done) {
+      done(null, decoder.write(chunk).replace(/[\u0080-\u009F\p{Bidi_Control}\u2028\u2029\uE000]/gu, (char) => {
+        const token = unicodeEscape(char).replace('\\', '\uE000')
+        escapes.set(token, char)
+        return token
+      }))
+    },
+  })
+  const output = new Proxy(process.stdout, {
+    get(target, key) {
+      if (key === 'write')
+        return (line: string) => target.write(line.replaceAll('\uE000', '\\'))
+      const value = Reflect.get(target, key)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  function decode(value: string) {
+    return value.replace(tokenPattern, token => escapes.get(token) ?? token)
+  }
+
+  const { stdin } = process
+  const raw = stdin.isRaw
+  try {
+    stdin.setRawMode?.(true)
+    stdin.pipe(input)
+    const result = await ask(text({
+      ...options,
+      input,
+      output,
+      validate(value) {
+        if (value && [...value.matchAll(tokenPattern)].some(([token]) => !escapes.has(token)))
+          return '请完整删除或重新输入转义字符'
+        return options.validate(value && decode(value))
+      },
+    }), step, hint)
+    return typeof result === 'string' ? decode(result) : result
+  }
+  finally {
+    stdin.unpipe(input)
+    input.destroy()
+    stdin.setRawMode?.(raw ?? false)
   }
 }

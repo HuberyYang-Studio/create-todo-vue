@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { Edit } from '@element-plus/icons-vue'
 </script>
 

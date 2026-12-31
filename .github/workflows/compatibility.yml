@@ -1,0 +1,169 @@
+name: Compatibility
+on:
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+      templates:
+        type: string
+        default: '["vanilla","vanilla-ts","vue","vue-ts","lit","lit-ts"]'
+      full:
+        type: boolean
+        required: true
+      dev:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.pack.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: pnpm
+      - id: pack
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          # 保留手动补发旧标签的入口。旧树没有实包检查脚本，仍须通过原有发布门禁。
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$REF" =~ ^refs/tags/v1\.([0-9]|1[01])\.[0-9]+$|^refs/tags/v1\.12\.0$ ]] && [[ ! -f scripts/check-package.mjs ]]; then
+            echo "Legacy tag $REF"
+            exit 0
+          fi
+          pnpm install --frozen-lockfile
+          pnpm build
+          node scripts/pack.ts "$RUNNER_TEMP/cli-tarball"
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: steps.pack.outputs.ready == 'true'
+        with:
+          name: cli-tarball
+          path: ${{ runner.temp }}/cli-tarball/*.tgz
+          if-no-files-found: error
+          retention-days: 2
+
+  runtime:
+    name: runtime ${{ matrix.os }} ${{ matrix.node }}
+    needs: pack
+    if: needs.pack.outputs.ready == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, node: 20.19.0}
+          - {os: ubuntu-latest, node: 22.12.0}
+          - {os: ubuntu-latest, node: 24.x}
+          - {os: windows-latest, node: 24.x}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: cli-tarball
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - shell: bash
+        run: |
+          tar -xzf ./*.tgz
+          node scripts/check-package.mjs package
+
+  templates:
+    name: templates ${{ matrix.pm }}
+    needs: pack
+    if: inputs.templates != '[]' && needs.pack.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pm: [npm, pnpm]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: cli-tarball
+      - uses: pnpm/action-setup@v6
+        if: matrix.pm == 'pnpm'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.15.0
+      - env:
+          PM: ${{ matrix.pm }}
+          TEMPLATES: ${{ inputs.templates }}
+          MODE: ${{ inputs.full && '--full' || '--selected' }}
+          CTV_VERIFY_CACHE: ${{ runner.temp }}/template-cache
+        run: |
+          tar -xzf ./*.tgz
+          if [[ "$PM" == pnpm ]]; then
+            mkdir "$RUNNER_TEMP/pm-bin"
+            ln -s "$(command -v pnpm)" "$RUNNER_TEMP/pm-bin/pnpm"
+            export PATH="$RUNNER_TEMP/pm-bin:$PATH"
+          fi
+          node scripts/check-template-build.mjs "$PM" package/bin/index.js "$TEMPLATES" "$MODE"
+
+  dev:
+    name: dev ${{ matrix.node }} ${{ matrix.pm }}
+    needs: pack
+    if: inputs.dev && needs.pack.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22.22.2, 24.15.0]
+        pm: [npm, pnpm]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: cli-tarball
+      - uses: pnpm/action-setup@v6
+        if: matrix.pm == 'pnpm'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - env:
+          PM: ${{ matrix.pm }}
+        run: |
+          tar -xzf ./*.tgz
+          if [[ "$PM" == npm ]]; then
+            mkdir "$RUNNER_TEMP/npm-only"
+            for cmd in npm node; do
+              ln -s "$(command -v "$cmd")" "$RUNNER_TEMP/npm-only/$cmd"
+            done
+            export PATH="$RUNNER_TEMP/npm-only:/usr/bin:/bin"
+          else
+            mkdir "$RUNNER_TEMP/pm-bin"
+            ln -s "$(command -v pnpm)" "$RUNNER_TEMP/pm-bin/pnpm"
+            export PATH="$RUNNER_TEMP/pm-bin:$PATH"
+          fi
+          node scripts/check-vue-dev.mjs "$PM" package/bin/index.js
+
+  full-verification:
+    needs: [pack, runtime, templates, dev]
+    if: always() && !cancelled() && inputs.full && needs.pack.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"

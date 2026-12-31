@@ -1,31 +1,14 @@
-# create-todo-vue：Codex 接续入口
+# create-todo-vue · Codex 接续入口
 
-## 每次开工
+## 开工
 
-1. 读取根目录和目标子目录的 AGENTS.md，再读下面现役进度入口。
-2. 将旧记忆与当前 Git／文档核对后接续；不重做已完成事项，不把历史授权当作新的推送、合并、发版或浏览器授权。
-3. 旧会话 UUID、checkpoint ref、SDD 工作区只是历史线索，不能当作 Codex 的会话 ID 直接 resume。
+1. 读根目录 [AGENTS.md](../../AGENTS.md) 和目标路径上的子目录规则，确认本轮授权。
+2. 查 [排期表](../roadmap.md) 和 [最近记录](../timeline.md)。候选池里的条目须由 Hubery 选定。
+3. 按 [核实清单](../kickoff.md) 检查分支、npm 版本、标签、本地版本、工作区和门禁。先识别已有改动，`pnpm build:prod` 包含自动修复，必要时用当前工作区的副本验证。
 
-## 迁移时工作区快照
+## 维护入口
 
-- 项目路径：`/Users/hubery/Desktop/code/create-todo-vue`
-- 分支：`main`
-- HEAD：`0c34f9c2b965399df68be5ef7a582d151fdb98de`
-- 迁移前 Git 状态条目：0。这是 2026-10-31 的快照，开工前重新核对。
-
-## 现役文档入口
-
-- [.docs/roadmap.md](../roadmap.md)
-- [.docs/architecture.md](../architecture.md)
-- [README.md](../../README.md)
-
-## 迁入的项目记忆
-
-- 未发现该项目单独保存的非空 auto-memory；原项目规则和协作文档已接入。
-
-跨项目偏好与其他项目索引：[全局接续索引](../../../../../.codex/project-memories/README.md)
-
-## 工具与兼容性
-
-- 先检查本次实际可用的技能和 MCP；文档写过某技能不代表它已经迁入。Superpowers、dataviz、avue-design、blade-design、blade-commit 若不可用，明确缺项，不伪称执行。
-- commit 的质量门禁尚未迁入时按该 skill 停止；不绕过现有项目的分支／发布约定。
+- 核对 CLI 行为时看 [架构](../architecture.md) 和 [用户说明](../../README.md)，从 `bin/index.js` 追到 `src/index.ts`。
+- 涉及模板、工具链或测试时，查 [模板约定](../templates.md)、[工具链](../toolchain.md) 和 [测试约定](../testing.md)。
+- 追溯决定时按编号查 [归档](../archive.md)，按日期查 [时间轴](../timeline.md)。历史记录不授予新的合并、推送、发布或浏览器权限。
+- 提交时使用 `commit` 技能。发版前读 [发布清单](../release.md)，`npm login` 与 `pnpm release` 由 Hubery 亲自执行。

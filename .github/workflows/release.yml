@@ -22,14 +22,24 @@ env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
+  compatibility:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/compatibility.yml
+    with:
+      ref: refs/tags/${{ github.event.inputs.tag || github.ref_name }}
+      dev: true
+      full: true
+
   release:
+    needs: [compatibility]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           # 检出 tag 本身，这样 dispatch 补发时门禁跑的是**当时真正发布的那棵树**，
           # 而不是默认分支当前的 head。
-          ref: ${{ github.event.inputs.tag || github.ref_name }}
+          ref: refs/tags/${{ github.event.inputs.tag || github.ref_name }}
           # changelogithub 靠完整历史找上一个 tag，浅克隆会得到空 changelog。
           fetch-depth: 0
 
@@ -66,6 +76,14 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm test
+      - name: 离线集成测试
+        shell: bash
+        run: |
+          # 仅手动补发尚未引入集成测试的历史标签时沿用旧门禁。
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$TAG" =~ ^v1\.(([0-9]|1[01])\.(0|[1-9][0-9]*)|12\.0)$ ]] && [[ ! -f vitest.integration.config.ts ]]; then
+            exit 0
+          fi
+          pnpm test:integration
       # test:e2e 的 globalSetup 也会构建 dist/，但 build 保留成独立一步，
       # 这样构建失败会自报家门，而不是伪装成一个费解的 E2E 启动错误。
       - run: pnpm build

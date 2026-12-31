@@ -5,20 +5,25 @@
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>A `quick-start` Vue3 Template</title>
+    <script>
+      ;(function () {
+        const systemDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches
+        let setting
+        try {
+          setting = localStorage.getItem('vueuse-color-scheme')
+        } catch {
+          // 存储被禁用时仍按系统偏好绘制首屏。
+        }
+        const dark = setting === 'dark' || (setting !== 'light' && systemDark)
+        document.documentElement.classList.toggle('dark', Boolean(dark))
+      })()
+    </script>
   </head>
   <body>
     <div id="app"></div>
     <noscript>
       <div>Please enable JavaScript to use this application.</div>
     </noscript>
-    <script>
-      ;(function () {
-        const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
-        const setting = localStorage.getItem('color-schema') || 'auto'
-        if (setting === 'dark' || (prefersDark && setting !== 'light'))
-          document.documentElement.classList.toggle('dark', true)
-      })()
-    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

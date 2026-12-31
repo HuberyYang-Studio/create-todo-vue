@@ -1,6 +1,6 @@
 import type { Fixture } from './helpers/fixture'
-import { spawnSync } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { initTestRepository } from '../helpers/git-repository'
 import { assertOk, runCli } from './helpers/cli'
 import { createFixture } from './helpers/fixture'
 
@@ -43,6 +43,16 @@ describe('生成后初始化 git 仓库', () => {
     expect(fixture.exists('my-app/.git/HEAD'), '.git 里应当有 HEAD').toBe(true)
   })
 
+  it('仅为新初始化的 vue-dev 仓库授权一次自动安装', async () => {
+    const marker = '.git/create-todo-vue/husky-pending'
+    assertOk(await runCli(fixture, ['fresh', '-t', 'vue-dev', ...NON_INTERACTIVE]), fixture)
+    expect(fixture.read(`fresh/${marker}`)).toBe('1\n')
+    assertOk(await runCli(fixture, ['existing', '-t', 'vue', ...NON_INTERACTIVE]), fixture)
+    expect(fixture.exists(`existing/${marker}`)).toBe(false)
+    assertOk(await runCli(fixture, ['existing', '-t', 'vue-dev', ...NON_INTERACTIVE]), fixture)
+    expect(fixture.exists(`existing/${marker}`)).toBe(false)
+  })
+
   it('不该把 git 的内部文件算进项目文件树', async () => {
     const result = await runCli(fixture, ['my-app', '-t', 'vanilla', ...NON_INTERACTIVE])
     assertOk(result, fixture)
@@ -55,8 +65,7 @@ describe('生成后初始化 git 仓库', () => {
 
   it('目标已在 git 仓库内时跳过 init，并说明原因', async () => {
     // 先把 fixture 的工作目录本身变成一个 git 仓库，项目目录就成了它的子目录
-    const init = spawnSync('git', ['init'], { cwd: fixture.dir })
-    expect(init.status, '测试前置：在 fixture 目录建 git 仓库应当成功').toBe(0)
+    initTestRepository(fixture.dir)
 
     const result = await runCli(fixture, ['my-app', '-t', 'vue-ts', ...NON_INTERACTIVE])
     assertOk(result, fixture)

@@ -12,8 +12,10 @@ on:
     branches:
       - dev
   pull_request:
+  workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 # 同一个 ref 上的第二次 push 会让前一轮失去意义。
@@ -29,12 +31,44 @@ jobs:
     # 多跑一轮，不可能放过没检查的树。pull_request 事件没有 head_commit，先短路掉它。
     # 整个表达式必须用双引号包住——`'chore: release v'` 里的 `: ` 会让 YAML 把这行
     # 当成嵌套映射，`pnpm lint` 直接报 parsing error。
-    if: "github.event_name == 'pull_request' || !startsWith(github.event.head_commit.message, 'chore: release v')"
+    if: "github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore: release v')"
     runs-on: ubuntu-latest
+    outputs:
+      runtime: ${{ steps.scope.outputs.runtime }}
+      dev: ${{ steps.scope.outputs.dev }}
+      templates: ${{ steps.scope.outputs.templates }}
+      full: ${{ steps.scope.outputs.full }}
     steps:
-      # 和 release.yml 不同，这里不带 ref、不带 fetch-depth: 0：
-      # 检查的就是当前 head，不需要 tag 历史。
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: scope
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 连续推送会取消前一次检查，需要累计覆盖上次成功之后的所有改动。
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            BASE=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=dev&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty') || BASE=''
+          fi
+          unset GH_TOKEN
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then BASE=''; fi
+          mirrors='["vanilla","vanilla-ts","vue","vue-ts","lit","lit-ts"]'
+          if ! scope=$(node scripts/ci-scope.mjs "$BASE" | jq -ces --argjson all "$mirrors" '
+            select(length == 1) | .[0] |
+            .templates as $chosen |
+            select((.runtime | type == "boolean") and (.dev | type == "boolean") and
+              (.full | type == "boolean") and (.templates | type == "array") and
+              ($chosen == ($all - ($all - $chosen))) and
+              (.runtime == (.dev or (.templates | length > 0))) and
+              (.full == (.dev and .templates == $all))) |
+            {runtime, dev, templates, full}
+          '); then
+            echo '范围计算异常，运行全部验证' >&2
+            scope=$(jq -cn --argjson templates "$mirrors" '{runtime:true,dev:true,templates:$templates,full:true}')
+          fi
+          jq -r 'to_entries[] | "\(.key)=\(.value)"' <<< "$scope" >> "$GITHUB_OUTPUT"
 
       # 必须排在 setup-node 前面，否则 `cache: pnpm` 找不到 pnpm。
       - uses: pnpm/action-setup@v6
@@ -51,5 +85,16 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm test
+      - run: pnpm test:integration
       - run: pnpm build
       - run: pnpm test:e2e
+
+  compatibility:
+    needs: gate
+    if: needs.gate.outputs.runtime == 'true'
+    uses: ./.github/workflows/compatibility.yml
+    with:
+      ref: ${{ github.sha }}
+      dev: ${{ needs.gate.outputs.dev == 'true' }}
+      templates: ${{ needs.gate.outputs.templates }}
+      full: ${{ needs.gate.outputs.full == 'true' }}

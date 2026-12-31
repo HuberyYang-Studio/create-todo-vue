@@ -4,22 +4,16 @@ import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { customCommandArgs, getInstallCommand, getRunCommand } from '../src/commands'
 import { FRAMEWORKS } from '../src/constants'
 import {
   copy,
   copyDir,
-  emptyDir,
   findPackageJson,
-  formatTargetDir,
-  getFullCustomCommand,
-  getInstallCommand,
   getLabel,
   getPkgMeta,
-  getRunCommand,
   getVersion,
-  isEmpty,
   isValidPackageName,
-  pathKind,
   pkgFromUserAgent,
   toValidPackageName,
 } from '../src/utils'
@@ -39,31 +33,6 @@ function useTempDir() {
   })
   return () => dir
 }
-
-describe('formatTargetDir', () => {
-  it('去掉首尾空白', () => {
-    expect(formatTargetDir('  my-app  ')).toBe('my-app')
-  })
-
-  it('去掉末尾的斜杠，多个也一并去掉', () => {
-    expect(formatTargetDir('my-app/')).toBe('my-app')
-    expect(formatTargetDir('my-app///')).toBe('my-app')
-  })
-
-  it('只去末尾斜杠，不动中间和开头的', () => {
-    expect(formatTargetDir('./packages/my-app')).toBe('./packages/my-app')
-    expect(formatTargetDir('/abs/path/')).toBe('/abs/path')
-  })
-
-  it('保留单独的点号（当前目录是合法目标）', () => {
-    expect(formatTargetDir('.')).toBe('.')
-  })
-
-  it('纯斜杠会被清空——调用方需自行处理这个空串', () => {
-    // index.ts 靠 prompts 的 validate（formatTargetDir(value).length > 0）挡住这种输入
-    expect(formatTargetDir('/')).toBe('')
-  })
-})
 
 describe('pkgFromUserAgent', () => {
   it('从 npm_config_user_agent 里解析出包管理器名与版本', () => {
@@ -126,10 +95,8 @@ describe('toValidPackageName', () => {
     }
   })
 
-  it('空串转换后仍然非法——已知缺口，靠调用方拦住', () => {
-    // index.ts 传进来的是 path.basename(path.resolve(targetDir))，
-    // path.resolve('') 会回落到 cwd，所以实际不可能是空串。
-    expect(toValidPackageName('')).toBe('')
+  it('空串没有有效推导值时提供可用建议，显式空串仍非法', () => {
+    expect(toValidPackageName('')).toBe('my-app')
     expect(isValidPackageName('')).toBe(false)
   })
 })
@@ -164,7 +131,7 @@ describe('getRunCommand', () => {
   })
 })
 
-describe('getFullCustomCommand', () => {
+describe('customCommandArgs', () => {
   // FRAMEWORKS 里现存的三条 customCommand，落在三种指令形态上（npm create / npm exec /
   // npm create --）。下面的矩阵按这三条逐一展开，末尾有一条守卫用例确保注册表里
   // 不会冒出矩阵没覆盖的指令。
@@ -172,9 +139,9 @@ describe('getFullCustomCommand', () => {
   // CTV-47 删掉了 vitesse 两个变体，原本覆盖「第二条 npm exec 指令」的 DEGIT / DEGIT_LITE
   // 一并去掉——它们的输入改指到 nuxt 后会与 EXEC 逐字重复，留着就是零信号的重复断言。
   // `npm exec` 分支对五个包管理器的改写仍由 EXEC 完整覆盖。
-  const CREATE = 'npm create vue@latest TARGET_DIR'
-  const EXEC = 'npm exec nuxi init TARGET_DIR'
-  const CREATE_DASH = 'npm create -- vike@latest --vue TARGET_DIR'
+  const CREATE = { kind: 'create', pkg: 'vue@latest' } as const
+  const EXEC = { kind: 'exec', pkg: 'nuxi', args: ['init'] } as const
+  const CREATE_DASH = { kind: 'create', pkg: 'vike@latest', separator: true, args: ['--vue'] } as const
 
   const NPM = { name: 'npm', version: '10.9.0' }
   const PNPM = { name: 'pnpm', version: '10.30.3' }
@@ -205,6 +172,7 @@ describe('getFullCustomCommand', () => {
     ['yarn1', YARN1, CREATE_DASH, 'yarn create -- vike --vue TARGET_DIR'],
 
     // yarn 2+ 保留 @latest，并且有 dlx
+    ['yarn 无版本', pkgFromUserAgent('yarn'), CREATE, 'yarn create vue@latest TARGET_DIR'],
     ['yarn4', YARN4, CREATE, 'yarn create vue@latest TARGET_DIR'],
     ['yarn4', YARN4, EXEC, 'yarn dlx nuxi init TARGET_DIR'],
     ['yarn4', YARN4, CREATE_DASH, 'yarn create -- vike@latest --vue TARGET_DIR'],
@@ -219,20 +187,12 @@ describe('getFullCustomCommand', () => {
     ['deno', DENO, EXEC, 'deno run -A npm:nuxi init TARGET_DIR'],
     ['deno', DENO, CREATE_DASH, 'deno run -A npm:create-vike@latest --vue TARGET_DIR'],
   ])('%s: %#', (_label, pkgInfo, input, expected) => {
-    expect(getFullCustomCommand(input, pkgInfo)).toBe(expected)
+    expect(customCommandArgs(input, pkgInfo, 'TARGET_DIR')).toEqual(expected.split(' '))
   })
 
   it('注册表里的每条 customCommand 都被上面的矩阵覆盖', () => {
-    const covered = new Set([CREATE, EXEC, CREATE_DASH])
-    const actual = FRAMEWORKS
-      .flatMap(f => f.variants?.length ? f.variants : [f])
-      .map(v => 'customCommand' in v ? v.customCommand : undefined)
-      .filter((c): c is string => Boolean(c))
-
-    expect(actual.length).toBeGreaterThan(0)
-    for (const cmd of actual) {
-      expect(covered, `FRAMEWORKS 里的 "${cmd}" 没有出现在改写矩阵里`).toContain(cmd)
-    }
+    const actual = FRAMEWORKS.flatMap(f => f.variants ?? []).flatMap(v => v.customCommand ? [v.customCommand] : [])
+    expect(actual).toEqual([CREATE, EXEC, CREATE_DASH])
   })
 })
 
@@ -264,92 +224,6 @@ describe('getLabel', () => {
     const label = getLabel({ name: 'vue', display: 'Vue', color: brackets })
     expect(stripAnsi(label)).toBe('<Vue>')
     expect(stripAnsi(label)).not.toMatch(/\s$/)
-  })
-})
-
-describe('isEmpty', () => {
-  const tmp = useTempDir()
-
-  it('空目录算空', () => {
-    expect(isEmpty(tmp())).toBe(true)
-  })
-
-  it('只有 .git 也算空——重新初始化一个已有仓库是常见场景', () => {
-    fs.mkdirSync(path.join(tmp(), '.git'))
-    expect(isEmpty(tmp())).toBe(true)
-  })
-
-  it('有 .git 之外的文件就不算空', () => {
-    fs.mkdirSync(path.join(tmp(), '.git'))
-    fs.writeFileSync(path.join(tmp(), 'README.md'), '')
-    expect(isEmpty(tmp())).toBe(false)
-  })
-
-  it('只有一个非 .git 文件时不算空', () => {
-    // 名字长得像但不是 .git，不能被误判
-    fs.writeFileSync(path.join(tmp(), '.gitignore'), '')
-    expect(isEmpty(tmp())).toBe(false)
-  })
-})
-
-/**
- * CTV-20：`isEmpty` 只回答「空不空」，回答不了「是不是目录」。
- *
- * 目标名恰好撞上一个已存在的**文件**时，`fs.readdirSync` 直接抛 ENOTDIR，
- * 用户看到的是一段没有意义的内部栈。调用点需要先能分辨三种形态，才谈得上给人话。
- */
-describe('pathKind', () => {
-  const tmp = useTempDir()
-
-  it('不存在的路径是 missing', () => {
-    expect(pathKind(path.join(tmp(), 'nope'))).toBe('missing')
-  })
-
-  it('目录是 dir', () => {
-    expect(pathKind(tmp())).toBe('dir')
-  })
-
-  it('普通文件是 file', () => {
-    const target = path.join(tmp(), 'taken')
-    fs.writeFileSync(target, '我是文件，不是目录')
-    expect(pathKind(target)).toBe('file')
-  })
-
-  it('空目录也是 dir——不能跟 missing 混为一谈', () => {
-    const target = path.join(tmp(), 'empty')
-    fs.mkdirSync(target)
-    expect(pathKind(target)).toBe('dir')
-  })
-
-  it('指向目录的软链算 dir——跟随符号链接，而不是把它自己当成一个文件', () => {
-    const real = path.join(tmp(), 'real')
-    const link = path.join(tmp(), 'link')
-    fs.mkdirSync(real)
-    fs.symlinkSync(real, link)
-    expect(pathKind(link)).toBe('dir')
-  })
-})
-
-describe('emptyDir', () => {
-  const tmp = useTempDir()
-
-  it('目录不存在时返回 false 且不抛错', () => {
-    expect(emptyDir(path.join(tmp(), 'does-not-exist'))).toBe(false)
-  })
-
-  it('清空目录但保留 .git', () => {
-    fs.mkdirSync(path.join(tmp(), '.git'))
-    fs.writeFileSync(path.join(tmp(), '.git', 'HEAD'), 'ref: refs/heads/main')
-    fs.writeFileSync(path.join(tmp(), 'a.txt'), '')
-    fs.mkdirSync(path.join(tmp(), 'nested', 'deep'), { recursive: true })
-    fs.writeFileSync(path.join(tmp(), 'nested', 'deep', 'b.txt'), '')
-
-    emptyDir(tmp())
-
-    expect(fs.readdirSync(tmp())).toEqual(['.git'])
-    // 保留的必须是整个 .git 内容，不只是空壳目录
-    expect(fs.readFileSync(path.join(tmp(), '.git', 'HEAD'), 'utf-8'))
-      .toBe('ref: refs/heads/main')
   })
 })
 

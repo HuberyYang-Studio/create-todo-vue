@@ -1,8 +1,10 @@
-import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import spawn from 'cross-spawn'
+import { verificationEnv } from '../../scripts/lib/verification-env.mjs'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const DIST_ENTRY = path.resolve(REPO_ROOT, 'dist/index.js')
@@ -26,14 +28,19 @@ export function setup(): void {
     return
   }
 
-  const tsdown = path.resolve(REPO_ROOT, 'node_modules/.bin/tsdown')
+  const tsdown = path.resolve(REPO_ROOT, process.platform === 'win32' ? 'node_modules/.bin/tsdown.cmd' : 'node_modules/.bin/tsdown')
   if (!fs.existsSync(tsdown)) {
     throw new Error(`找不到 ${tsdown}，请先跑 \`pnpm install\`。`)
   }
 
-  const { status } = spawnSync(tsdown, [], { cwd: REPO_ROOT, stdio: 'inherit' })
-  if (status !== 0) {
-    throw new Error(`tsdown 构建失败，退出码 ${status}`)
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ctv-global-'))
+  try {
+    const { status, error } = spawn.sync(tsdown, [], { cwd: REPO_ROOT, stdio: 'inherit', env: verificationEnv(home) })
+    if (error || status !== 0)
+      throw error ?? new Error(`tsdown 构建失败，退出码 ${status}`)
+  }
+  finally {
+    fs.rmSync(home, { recursive: true, force: true })
   }
   if (!fs.existsSync(DIST_ENTRY)) {
     throw new Error(`构建结束但 ${DIST_ENTRY} 仍然不存在`)

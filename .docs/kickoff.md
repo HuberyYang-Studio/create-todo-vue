@@ -10,13 +10,14 @@
 ```text
 接手 create-todo-vue（~/Desktop/code/create-todo-vue）。本次做 <条目 ID>。
 
-开工前先读三份东西，按顺序：
+开工前依次核对：
 1. AGENTS.md —— 现役禁令、每次必读的常驻索引、以及开头那节「功能开发一律走
    superpowers 全流程」。那节没有例外，不接受「改动小所以跳过」。
    特别留意「四条验证标准」。需要细节时按它的「改之前先读」索引去翻 .docs/。
-2. .docs/roadmap.md —— 「📍 当前状态」和「🗂 待办」是唯一排期依据，
+2. .docs/codex-context/README.md —— 接续入口。修改子目录前核对路径上的 AGENTS.md。
+3. .docs/roadmap.md —— 「📍 当前状态」和「🗂 待办」是唯一排期依据，
    文件末尾的维护规则要照做。.docs/backlog.md 里的条目未经我点头不许动。
-3. git log --oneline -10 —— 看最近做了什么。
+4. git log --oneline -10 —— 看最近做了什么。
 
 读完先告诉我：当前状态（你自己核实，别信我转述）、你对这个条目的理解、
 以及你打算怎么做。设计等我确认才动代码。
@@ -45,11 +46,15 @@
 | 要核实的 | 怎么核实 |
 |:--|:--|
 | 四个引用是否同步 | `for r in main dev origin/main origin/dev; do echo "$r $(git rev-parse --short $r)"; done`<br>⚠️ 原来写的 `git rev-parse --short main dev origin/main origin/dev` **是坏的**——git 2.52.0 实测报 `fatal: Needed a single revision`，`--short` 只接受单个 revision（2026-09-09 撞到并改掉）|
-| 线上是什么版本 | `npm view @huberyyang/create-todo-vue version` |
+| 线上是什么版本 | `npm view @huberyyang/create-todo-vue@latest version` |
 | tag 指向哪个 commit | `git rev-parse v<版本>^{commit}`——**必须带 `^{commit}`**：tag 是 annotated 的，裸的 `git rev-parse --short v1.9.0` 返回的是 **tag 对象**的 SHA，看着像「tag 不指向 main」（2026-09-10 撞到并查清）|
 | 本地版本号 | `node -p "require('./package.json').version"` |
 | 工作区是否干净 | `git status --short` |
-| 门禁是否绿 | `pnpm build:prod`（typecheck + lint:fix + 单测 + build + E2E） |
+| 门禁是否绿 | `pnpm build:prod`（typecheck + lint:fix + 单测 + 集成 + build + E2E） |
+
+本地的 `origin/main` 和 `origin/dev` 可能滞后。判断远端进度时，用 `git ls-remote origin refs/heads/main refs/heads/dev` 或 GitHub 分支页核对实际提交。
+
+`build:prod` 包含 `lint:fix`。有未提交改动时可在副本中验证，从原仓库用 `git clone --no-local --no-checkout` 创建独立副本，在副本中执行 `git read-tree HEAD`，再覆盖完整工作区内容（包括模板中的忽略项，排除原仓库的 Git 元数据、根依赖和构建产物）。核对两边 `git ls-files --stage -z -- 'template-*'` 输出完全一致。已有暂存的模板变更时应先核实并还原相应索引差异。空仓库、直接复制目录或把所有文件盲目加入索引都无法提供可信基准。
 
 **发版前**还要多查两项：`dev` 有没有合回 `main`（在 `main` 上发版，否则 tag 不在默认
 分支——v1.5.1 就踩过），以及 README 是否需要同步（逐条对照本批改动看参数说明、

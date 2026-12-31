@@ -3,6 +3,9 @@
 import fs from 'node:fs/promises'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
+import { MIRRORED_TEMPLATES } from './lib/mirrored-templates.mjs'
+
+export { MIRRORED_TEMPLATES }
 
 interface DepMap {
   [name: string]: string | undefined
@@ -14,20 +17,38 @@ interface DepDiff {
   theirs?: string
 }
 
-interface Exemption {
-  name: string
-  reason: string
-}
-
-// 本仓库镜像 create-vite 的六个内置模板名。与 src/constants 的 FRAMEWORKS 是不同的源，
-// 一致性由 tests/sync-check.test.ts 的一条断言钉住（脚本本身不 import src/，见该文件说明）。
-export const MIRRORED_TEMPLATES = ['vanilla', 'vanilla-ts', 'vue', 'vue-ts', 'lit', 'lit-ts']
 const UPSTREAM = 'https://raw.githubusercontent.com/vitejs/vite/main/packages/create-vite'
 
-// 刻意偏离官方版本、不算漂移的依赖项，附上理由。
-const EXEMPTIONS: Exemption[] = [
-  { name: '@types/node', reason: '主版本跟 engines 声明的 Node 20/22 上限对齐，不追官方' },
-]
+function major(range: string) {
+  return /^[~^]?(\d+)\.\d+\.\d+$/.exec(range)?.[1]
+}
+
+export function classify({ ours, theirs }: DepDiff) {
+  if (ours === undefined)
+    return '上游新增'
+  if (theirs === undefined)
+    return '上游删除'
+  if (!major(ours) || !major(theirs))
+    return '需人工核对'
+  return major(ours) === major(theirs) ? '版本变化' : '跨主版本'
+}
+
+export function parseManifest(body: string): DepMap {
+  let pkg
+  try {
+    pkg = JSON.parse(body)
+  }
+  catch {
+    throw new Error('上游清单不是有效 JSON')
+  }
+  for (const group of [pkg?.dependencies, pkg?.devDependencies]) {
+    if (group !== undefined && (!group || typeof group !== 'object' || Array.isArray(group) || Object.values(group).some(v => typeof v !== 'string' || !v.trim())))
+      throw new Error('上游清单中依赖格式不正确')
+  }
+  if (!pkg?.devDependencies?.vite)
+    throw new Error('上游清单缺少 Vite，请核对模板结构')
+  return flatten(pkg)
+}
 
 /**
  * 比对两份依赖表，返回不一致项（按名字升序）。
@@ -52,14 +73,12 @@ export function flatten(pkg: { dependencies?: DepMap, devDependencies?: DepMap }
  * 从一份 diff 里摘除命中例外表的项。
  * 命中的项单独打警告、不计入漂移，避免例外表之外的信息被吞掉。
  */
-export function applyExemptions(diff: DepDiff[], exemptions: Exemption[]): { drift: DepDiff[], exempted: (DepDiff & { reason: string })[] } {
-  const reasonByName = new Map(exemptions.map(e => [e.name, e.reason]))
+export function applyExemptions(template: string, diff: DepDiff[]) {
   const drift: DepDiff[] = []
   const exempted: (DepDiff & { reason: string })[] = []
   for (const d of diff) {
-    const reason = reasonByName.get(d.name)
-    if (reason)
-      exempted.push({ ...d, reason })
+    if (template === 'vue-ts' && d.name === '@types/node' && d.ours && d.theirs && major(d.ours) === '24' && major(d.theirs) === '26')
+      exempted.push({ ...d, reason: 'vue-ts 保留 Node 24 类型基线，避免默认引入 Node 26 专用 API' })
     else
       drift.push(d)
   }
@@ -72,7 +91,7 @@ async function main() {
   for (const name of MIRRORED_TEMPLATES) {
     let res: Response
     try {
-      res = await fetch(`${UPSTREAM}/template-${name}/package.json`)
+      res = await fetch(`${UPSTREAM}/template-${name}/package.json`, { signal: AbortSignal.timeout(15000) })
     }
     catch (err) {
       failed++
@@ -84,27 +103,35 @@ async function main() {
       console.error(`✗ template-${name}: 拉取上游失败 HTTP ${res.status}`)
       continue
     }
-    const theirs = flatten(await res.json())
+    let theirs: DepMap
+    try {
+      theirs = parseManifest(await res.text())
+    }
+    catch (err) {
+      failed++
+      console.error(`✗ template-${name}: ${(err as Error).message}`)
+      continue
+    }
     const ours = flatten(
       JSON.parse(await fs.readFile(
         new URL(`../template-${name}/package.json`, import.meta.url),
         'utf8',
       )),
     )
-    const { drift, exempted } = applyExemptions(diffDeps(ours, theirs), EXEMPTIONS)
+    const { drift, exempted } = applyExemptions(name, diffDeps(ours, theirs))
     console.log(drift.length === 0 ? `✓ template-${name}` : `✗ template-${name}`)
     for (const e of exempted)
       console.log(`    ⚠ 刻意偏离（${e.reason}）：${e.name} 我们 ${e.ours ?? '（无）'} / 官方 ${e.theirs ?? '（无）'}`)
     if (drift.length > 0) {
       drifted += drift.length
       for (const d of drift)
-        console.log(`    ${d.name}: 我们 ${d.ours ?? '（无）'} / 官方 ${d.theirs ?? '（无）'}`)
+        console.log(`    [${classify(d)}] ${d.name}: 我们 ${d.ours ?? '（无）'} / 官方 ${d.theirs ?? '（无）'}`)
     }
   }
   if (failed > 0)
-    console.error(`\n${failed} 个模板拉取失败，未参与比对，结果不完整。`)
+    console.error(`\n${failed} 个模板拉取失败，未参与比对，结果不完整。请检查网络与上游清单后重试。`)
   if (drifted > 0)
-    console.log(`共 ${drifted} 处漂移。`)
+    console.log(`共 ${drifted} 处漂移。对照上游配置和兼容要求，确认范围后用 npm、pnpm 分别安装并构建。`)
   else if (failed === 0)
     console.log('与官方一致。')
   process.exitCode = (drifted === 0 && failed === 0) ? 0 : 1

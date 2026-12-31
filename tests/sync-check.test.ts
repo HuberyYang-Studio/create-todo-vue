@@ -1,5 +1,7 @@
+import fs from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { applyExemptions, diffDeps, flatten, MIRRORED_TEMPLATES } from '../scripts/sync-check.ts'
+import { parse } from 'yaml'
+import { applyExemptions, classify, diffDeps, flatten, MIRRORED_TEMPLATES, parseManifest } from '../scripts/sync-check.ts'
 import { FRAMEWORKS } from '../src/constants'
 
 // vue-dev 有自己的上游（Hub-yang/my-vue-dev-template），不镜像 create-vite 官方，显式排除。
@@ -55,19 +57,27 @@ describe('flatten', () => {
   })
 })
 
-describe('applyExemptions', () => {
-  it('命中例外表的项不出现在 drift 里，改进 exempted 并带上理由', () => {
-    const diff = [{ name: '@types/node', ours: '^26.4.1', theirs: '^24.0.0' }]
-    const { drift, exempted } = applyExemptions(diff, [{ name: '@types/node', reason: '对齐 engines 上限' }])
-    expect(drift).toEqual([])
-    expect(exempted).toEqual([{ name: '@types/node', ours: '^26.4.1', theirs: '^24.0.0', reason: '对齐 engines 上限' }])
+describe('分模板同步', () => {
+  it('只允许 vue-ts 的已知 node 类型偏差，不能掩盖缺失、多余或错误主版本', () => {
+    const diff = { name: '@types/node', ours: '^24.13.5', theirs: '^26.6.12' }
+    expect(applyExemptions('vue-ts', [diff]).drift).toEqual([])
+    expect(applyExemptions('lit-ts', [diff]).drift).toEqual([diff])
+    for (const other of [{ ...diff, ours: undefined }, { ...diff, theirs: undefined }, { ...diff, ours: '^28.0.0' }, { ...diff, theirs: '^24.14.0' }])
+      expect(applyExemptions('vue-ts', [other]).drift).toEqual([other])
   })
 
-  it('没命中例外表的项留在 drift 里，不受例外表影响', () => {
-    const diff = [{ name: 'vite', ours: '^8.2.2', theirs: '^8.3.0' }]
-    const { drift, exempted } = applyExemptions(diff, [{ name: '@types/node', reason: '对齐 engines 上限' }])
-    expect(drift).toEqual(diff)
-    expect(exempted).toEqual([])
+  it.each([
+    [undefined, '^1.0.0', '上游新增'],
+    ['~1.2.0', undefined, '上游删除'],
+    ['~6.0.2', '~7.1.2', '跨主版本'],
+    ['^8.3.0', '^8.4.5', '版本变化'],
+    ['latest', '^1.0.0', '需人工核对'],
+  ])('区分 %s 与 %s', (ours, theirs, label) => {
+    expect(classify({ name: 'pkg', ours, theirs })).toBe(label)
+  })
+
+  it.each(['invalid', '{}', 'null', '{"dependencies":[]}', '{"devDependencies":{"vite":1}}'])('上游损坏不能当作删除依赖 %s', (body) => {
+    expect(() => parseManifest(body)).toThrow(/上游清单/)
   })
 })
 
@@ -83,4 +93,17 @@ describe('mirroredTemplates', () => {
 
     expect([...MIRRORED_TEMPLATES].sort()).toEqual([...builtinTemplates].sort())
   })
+})
+
+it('镜像顺序固定，生产脚本共用冻结清单，工作流保持独立', () => {
+  const expected = ['vanilla', 'vanilla-ts', 'vue', 'vue-ts', 'lit', 'lit-ts']
+  expect(MIRRORED_TEMPLATES).toEqual(expected)
+  expect(Object.isFrozen(MIRRORED_TEMPLATES)).toBe(true)
+  for (const file of ['sync-check.ts', 'ci-scope.mjs', 'check-template-files.ts', 'check-template-build.mjs']) {
+    expect(fs.readFileSync(`scripts/${file}`, 'utf8')).toMatch(/^import \{ MIRRORED_TEMPLATES(?: as mirrors)? \} from '\.\/lib\/mirrored-templates\.mjs'/m)
+  }
+  const compatibility = parse(fs.readFileSync('.github/workflows/compatibility.yml', 'utf8'))
+  expect(JSON.parse(compatibility.on.workflow_call.inputs.templates.default)).toEqual(expected)
+  const ci = fs.readFileSync('.github/workflows/ci.yml', 'utf8')
+  expect(ci.split(JSON.stringify(expected))).toHaveLength(2)
 })

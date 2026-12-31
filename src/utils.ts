@@ -1,16 +1,15 @@
 import type { SpawnOptions } from 'node:child_process'
+import type { PkgInfo } from './commands'
 import type { FrameworkVariant } from './constants'
 import fs from 'node:fs'
 import path from 'node:path'
+import process from 'node:process'
 import * as prompts from '@clack/prompts'
 import { log } from '@clack/prompts'
 import spawn from 'cross-spawn'
 import { underline } from 'picocolors'
-
-interface PkgInfo {
-  name: string
-  version: string
-}
+import validateName from 'validate-npm-package-name'
+import { getInstallCommand } from './commands'
 
 /**
  * 从起始目录逐级向上查找 package.json
@@ -72,13 +71,6 @@ export function getVersion(startDir: string): string {
   return getPkgMeta(startDir).version
 }
 
-/**
- * 移除末尾'/'
- */
-export function formatTargetDir(targetDir: string) {
-  return targetDir.trim().replace(/\/+$/g, '')
-}
-
 export function pkgFromUserAgent(userAgent: string | undefined): PkgInfo | undefined {
   if (!userAgent) {
     return undefined
@@ -97,110 +89,23 @@ export function cancel() {
 }
 
 /**
- * 分辨一个路径是「不存在 / 目录 / 其它（文件、软链到文件等）」
- *
- * `isEmpty` 只回答空不空，撞上一个已存在的**文件**时 `fs.readdirSync` 会直接抛
- * ENOTDIR。调用点得先能分辨形态，才谈得上给出人话（CTV-20）。
- *
- * 用 `statSync` 而非 `lstatSync`：跟随符号链接，指向目录的软链应当被当作目录。
- */
-export function pathKind(target: string): 'missing' | 'dir' | 'file' {
-  if (!fs.existsSync(target)) {
-    return 'missing'
-  }
-  return fs.statSync(target).isDirectory() ? 'dir' : 'file'
-}
-
-/**
- * 检测目录是否为空
- */
-export function isEmpty(path: string) {
-  const files = fs.readdirSync(path)
-  return files.length === 0 || (files.length === 1 && files[0] === '.git')
-}
-
-/**
- * 删除目录下除‘.git’的所有文件和文件夹
- */
-export function emptyDir(dir: string) {
-  if (!fs.existsSync(dir)) {
-    return false
-  }
-
-  for (const file of fs.readdirSync(dir)) {
-    if (file === '.git') {
-      continue
-    }
-    fs.rmSync(path.resolve(dir, file), { recursive: true, force: true })
-  }
-}
-
-/**
  * 校验包名
  */
 export function isValidPackageName(projectName: string) {
-  return /^(?:@[a-z\d\-*~][a-z\d\-*._~]*\/)?[a-z\d\-~][a-z\d\-._~]*$/.test(projectName)
+  return typeof projectName === 'string' && validateName(projectName).validForNewPackages
 }
 
 /**
  * 转换为有效包名
  */
 export function toValidPackageName(projectName: string) {
-  return projectName
+  const suggestion = projectName
     .trim()
     .toLowerCase()
     .replace(/\s+/g, '-')
     .replace(/^[._]/, '')
-    .replace(/[^a-z\d\-~]+/g, '-')
-}
-
-/**
- * 根据预设指令和包信息自动生成完整指令
- */
-export function getFullCustomCommand(customCommand: string, pkgInfo?: PkgInfo) {
-  const pkgManager = pkgInfo?.name || 'npm'
-  const isYarn1 = pkgManager === 'yarn' && pkgInfo?.version?.startsWith('1.')
-
-  return (
-    customCommand
-      .replace(/^npm create (?:-- )?/, () => {
-        // bun create使用它自己的模板集
-        if (pkgManager === 'bun') {
-          return 'bun x create-'
-        }
-        // Deno使用‘ run - a npm:create- ’而不是‘ create ’或‘ init ’来提供所需的perms
-        if (pkgManager === 'deno') {
-          return 'deno run -A npm:create-'
-        }
-        // pnpm不支持 -- 语法
-        if (pkgManager === 'pnpm') {
-          return 'pnpm create '
-        }
-        // 对于其他包管理器，保留原始格式
-        return customCommand.startsWith('npm create -- ')
-          ? `${pkgManager} create -- `
-          : `${pkgManager} create `
-      })
-    // 只有yarn1.x在create命令中不支持@version
-      .replace('@latest', isYarn1 ? '' : '@latest')
-      .replace(/^npm exec /, () => {
-        // 更推荐 “pnpm dlx”、“yarn dlx” 或 “bun x”
-        if (pkgManager === 'pnpm') {
-          return 'pnpm dlx '
-        }
-        if (pkgManager === 'yarn' && !isYarn1) {
-          return 'yarn dlx '
-        }
-        if (pkgManager === 'bun') {
-          return 'bun x '
-        }
-        if (pkgManager === 'deno') {
-          return 'deno run -A npm:'
-        }
-        // 在所有其他情况下使用 ‘npm exec ’，包括Yarn 1.x和其他自定义NPM客户端
-        return 'npm exec '
-      })
-  )
+    .replace(/[^a-z\d\-_]+/g, '-')
+  return isValidPackageName(suggestion) ? suggestion : 'my-app'
 }
 
 /**
@@ -246,23 +151,6 @@ export function copy(src: string, dest: string) {
 }
 
 /**
- * 匹配包管理器安装指令
- * @param {string} pkgManager - 包管理器
- */
-export function getInstallCommand(pkgManager: string) {
-  return pkgManager === 'yarn' ? [pkgManager] : [pkgManager, 'install']
-}
-
-/**
- * 拼出执行某个 npm script 的命令
- *
- * 与 `getInstallCommand` 同一个 yarn 特例：yarn 1.x 不需要 `run` 子命令。
- */
-export function getRunCommand(pkgManager: string, script: string) {
-  return pkgManager === 'yarn' ? [pkgManager, script] : [pkgManager, 'run', script]
-}
-
-/**
  * 跑一个子命令，把结果**交回给调用方**，自己绝不退出进程。
  *
  * 这里曾经是 `process.exit(status)`（CTV-39 改掉）。那样做会跳过 `runCli()` 的
@@ -270,18 +158,19 @@ export function getRunCommand(pkgManager: string, script: string) {
  * 「框线有主人」的保证里唯一的漏网之鱼。`src/` 里现在没有任何 `process.exit()`。
  * @returns 0 表示成功；非零是子命令的退出码，或命令根本跑不起来时的 1
  */
-function run([command, ...args]: string[], options?: SpawnOptions): number {
-  const { status, error } = spawn.sync(command, args, options)
-
+export function run([command, ...args]: string[], options?: SpawnOptions): number {
+  const { status, error, signal } = spawn.sync(command, args, options)
   if (error) {
-    // 命令不存在、没有执行权限之类。刻意只给人话不打栈：这不是本工具的 bug，
-    // 一屏 Node 内部栈对用户没有价值（立场同 CTV-31 的非交互提示）
-    console.error(`\n${command} ${args.join(' ')} 跑不起来：${error.message}`)
+    const code = 'code' in error ? error.code : undefined
+    const reason = code === 'ENOENT' ? '未找到命令，请检查安装和 PATH' : code === 'EACCES' ? '没有执行权限' : error.message
+    console.error(`无法启动 ${command}：${reason}`)
     return 1
   }
-
-  // status 为 null 只在被信号杀死时出现，那种情况也算没跑成
-  return status ?? 1
+  if (signal || status === null) {
+    console.error(`${command} 异常终止（${signal ?? '无退出码'}）`)
+    return 1
+  }
+  return status
 }
 
 /**
@@ -336,8 +225,31 @@ export function findGitDir(startDir: string): string | undefined {
  * @returns git 的退出码，0 表示成功
  */
 export function gitInit(root: string): number {
-  return run(['git', 'init'], {
-    stdio: 'ignore',
-    cwd: root,
-  })
+  // 不让外层 Git 命令把初始化重定向到其他仓库。
+  const env = { ...process.env }
+  for (const key of Object.keys(env)) {
+    if (/^GIT_(?:DIR|COMMON_DIR|INDEX_FILE|WORK_TREE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)$/i.test(key))
+      delete env[key]
+  }
+  return run(['git', 'init'], { stdio: 'ignore', cwd: root, env })
+}
+
+export function authorizeHusky(root: string) {
+  try {
+    const dir = path.join(root, '.git')
+    if (!fs.lstatSync(dir).isDirectory())
+      return false
+    for (const [flag, expected] of [['--show-toplevel', root], ['--absolute-git-dir', dir], ['--git-common-dir', dir]]) {
+      const result = spawn.sync('git', ['rev-parse', '--path-format=absolute', flag], { cwd: root, encoding: 'utf8' })
+      if (result.status !== 0 || fs.realpathSync(result.stdout.replace(/\r?\n$/, '')) !== fs.realpathSync(expected))
+        return false
+    }
+    const marker = path.join(dir, 'create-todo-vue')
+    fs.mkdirSync(marker, { mode: 0o700 })
+    fs.writeFileSync(path.join(marker, 'husky-pending'), '1\n', { flag: 'wx', mode: 0o600 })
+    return true
+  }
+  catch {
+    return false
+  }
 }

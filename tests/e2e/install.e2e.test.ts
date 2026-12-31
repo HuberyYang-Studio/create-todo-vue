@@ -1,5 +1,8 @@
 import type { Fixture } from './helpers/fixture'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runCli } from './helpers/cli'
 import { createFixture } from './helpers/fixture'
 
@@ -37,6 +40,21 @@ describe('安装依赖失败', () => {
 
   afterEach((ctx) => {
     fixture.cleanup(ctx.task.result?.state === 'fail')
+  })
+
+  it('失败后清理独立环境和包管理器替身', async () => {
+    const tmp = fs.mkdtempSync(path.join(fixture.dir, 'temp-'))
+    const tmpdir = vi.spyOn(os, 'tmpdir').mockReturnValue(tmp)
+    try {
+      const result = await runCli(fixture, ['app', '-t', 'vanilla', '-i'], {
+        stubPackageManager: { exitCode: 7 },
+      })
+      expect(result.exitCode).toBe(7)
+      expect(fs.readdirSync(tmp)).toEqual([])
+    }
+    finally {
+      tmpdir.mockRestore()
+    }
   })
 
   /**

@@ -1,9 +1,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { subset } from 'semver'
 import { describe, expect, it } from 'vitest'
-import { ARGV_OPTIONS, FRAMEWORKS, HELP_MESSAGE, TEMPLATES } from '../src/constants'
-import { collectKnownFlags } from '../src/plan'
+import { parse } from 'yaml'
+import { FRAMEWORKS, HELP_MESSAGE, REPO_URL, TEMPLATES } from '../src/constants'
+import { CLI_OPTIONS } from '../src/options'
 import { getLabel } from '../src/utils'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -47,7 +49,7 @@ describe('模板注册表', () => {
    * 这条钉的是「标签把上游仓库亮出来」这个约定，期望值写死字面量而非从 FRAMEWORKS 派生：
    * 改 `display`、改 `link`、或动 getLabel 的拼接，三处任意一处它都变红。
    *
-   * URL 里的 `Hub-yang` 不是漏改——本仓库已迁到组织 `HuberyYang-Space`，
+   * URL 里的 `Hub-yang` 不是漏改——本仓库已迁到组织 `HuberyYang-Studio`，
    * 但 my-vue-dev-template 仍在个人账号下（见 AGENTS.md 的现役禁令）。
    */
   it('vue-dev 的标签亮出上游仓库地址', () => {
@@ -150,37 +152,12 @@ describe('模板注册表', () => {
     }
   })
 
-  /**
-   * CTV-41：template-vue-dev 必须带一份 pnpm-workspace.yaml 放行 @parcel/watcher 的构建脚本。
-   *
-   * 2026-09-09 实测：不带这个文件时，在生成出来的项目里跑 `pnpm install` 会以**退出码 1**
-   * 结束，报 `[ERR_PNPM_IGNORED_BUILDS] Ignored build scripts: @parcel/watcher@2.6.0`
-   * （pnpm 10 只是警告，pnpm 11 直接失败）。而 CLI 的 `-i` 会把安装的退出码原样透传（CTV-39），
-   * 所以用 pnpm 的用户一旦选了「立即安装依赖」，看到的就是创建失败。
-   *
-   * 刻意只放行这一个包，也刻意不抄上游那份文件里的 minimumReleaseAgeExclude /
-   * trustPolicyExclude——那些绑着具体版本号（如 `@types/node@26.3.0`），拷进模板当天就开始过期。
-   *
-   * 这条钉的是「文件别被误删或被后来的同步覆盖掉」。真实的 `pnpm install` 不进测试套件
-   * （要联网、慢），与仓库既有边界一致。
-   */
-  it('template-vue-dev 带着放行 @parcel/watcher 的 pnpm-workspace.yaml', () => {
+  it('模板明确禁用 watcher 构建脚本，不能只检查键是否存在', () => {
     const yaml = path.join(repoRoot, 'template-vue-dev', 'pnpm-workspace.yaml')
     expect(fs.existsSync(yaml), 'template-vue-dev 缺少 pnpm-workspace.yaml，pnpm 11 装依赖会退 1').toBe(true)
 
     const content = fs.readFileSync(yaml, 'utf-8')
-    expect(content, 'pnpm-workspace.yaml 里没有 allowBuilds 映射').toMatch(/^allowBuilds:/m)
-    expect(content, '没放行 @parcel/watcher，pnpm 11 会报 ERR_PNPM_IGNORED_BUILDS')
-      .toMatch(/^\s+'@parcel\/watcher':/m)
-    // 绑死具体版本号的两项不该被抄进来，它们拷进来当天就开始过期。
-    // 必须是**行首精确**匹配而不是子串：`minimumReleaseAgeExcludePrune` 是另一个设置
-    // （布尔值，eslint-plugin-pnpm 强制要求，见下面那条用例），子串匹配会把它一起误禁掉。
-    expect(content, 'minimumReleaseAgeExclude 绑着具体版本号，不该抄进模板')
-      .not
-      .toMatch(/^minimumReleaseAgeExclude:/m)
-    expect(content, 'trustPolicyExclude 绑着具体版本号，不该抄进模板')
-      .not
-      .toMatch(/^trustPolicyExclude:/m)
+    expect(parse(content).allowBuilds).toEqual({ '@parcel/watcher': false })
   })
 
   // CTV-01：catalog: 是 pnpm workspace 专有协议，需要 pnpm-workspace.yaml 提供定义源。
@@ -245,12 +222,7 @@ describe('模板注册表', () => {
     }
   })
 
-  /**
-   * CTV-46：@types/node 的主版本要跟 engines（^20.19.0 || >=22.12.0）对齐。
-   * npm 上最新是 26.x，官方刻意停在 24——追最新等于给 Node 20 用户发错类型。
-   * 这条断言的方向是「不得过高」，专门挡住「顺手升到最新」。
-   */
-  it('@types/node 主版本不高于 24（要跟 engines 声明的 Node 版本对齐）', () => {
+  it('vue-ts 保留 Node 24 类型基线，避免默认引入更新的 API', () => {
     const pkg = JSON.parse(fs.readFileSync(
       path.join(repoRoot, 'template-vue-ts', 'package.json'),
       'utf-8',
@@ -258,7 +230,7 @@ describe('模板注册表', () => {
     const range: string | undefined = pkg.devDependencies?.['@types/node']
     expect(range, 'template-vue-ts 没有声明 @types/node').toBeTruthy()
     const major = Number.parseInt(range!.replace(/^\D*/, ''), 10)
-    expect(major, `template-vue-ts 声明的是 @types/node ${range}，engines 只支持到 Node 22`)
+    expect(major, `template-vue-ts 声明的是 @types/node ${range}，超出了模板类型基线`)
       .toBeLessThanOrEqual(24)
   })
 
@@ -267,23 +239,41 @@ describe('模板注册表', () => {
    * 于是 import 它的 `main.ts` 报 `TS7016 implicitly has an 'any' type`，
    * `vue-tsc -b && vite build` 直接失败。**与包管理器无关**，npm 用户一样构建不了。
    *
-   * 只钉 vue-ts：`template-vue` 是 JS 模板，不带 lang 才是对的；`template-vue-dev` 的
-   * 构建是 `vue-tsc --noEmit` 且实测退 0，不把它一起圈进来。
+   * vue-dev 的纯模板组件允许没有脚本，但只要存在脚本就必须声明 TypeScript。
    */
-  it('template-vue-ts 的每个 SFC 都标了 lang="ts"', () => {
-    const srcDir = path.join(repoRoot, 'template-vue-ts', 'src')
+  it.each(['vue-ts', 'vue-dev'])('%s 的每个脚本块都标了 lang="ts"', (template) => {
+    const srcDir = path.join(repoRoot, `template-${template}`, 'src')
     const vueFiles = collectFiles(srcDir).filter(f => f.endsWith('.vue'))
-
-    expect(vueFiles.length, 'template-vue-ts/src 下一个 .vue 都没找到，这条断言已失去意义')
-      .toBeGreaterThan(0)
+    expect(vueFiles.length).toBeGreaterThan(0)
 
     for (const file of vueFiles) {
       const rel = path.relative(repoRoot, file)
-      const scriptTag = fs.readFileSync(file, 'utf-8').match(/<script[^>]*>/)?.[0]
-      expect(scriptTag, `${rel} 没有 <script> 块`).toBeTruthy()
-      expect(scriptTag, `${rel} 的 script 块缺 lang="ts"，vue-tsc 会对它报 TS7016`)
-        .toMatch(/lang="ts"/)
+      const scripts = fs.readFileSync(file, 'utf-8').match(/<script\b[^>]*>/g) ?? []
+      if (template === 'vue-ts')
+        expect(scripts, rel).not.toHaveLength(0)
+      for (const tag of scripts)
+        expect(tag, rel).toMatch(/\slang="ts"/)
     }
+  })
+
+  it('vue-dev 仅编译 TypeScript，启动参数默认不打开浏览器', () => {
+    const read = (file: string) => JSON.parse(fs.readFileSync(path.join(repoRoot, 'template-vue-dev', file), 'utf8'))
+    expect(read('tsconfig.json').compilerOptions.allowJs).toBe(false)
+    expect(read('package.json').scripts.dev).toBe('vite')
+  })
+
+  it.each([
+    ['micromark-extension-math@3', 'katex', '^0.19.0'],
+    ['oxfmt@0.35', 'tinypool', '^2.1.2'],
+    ['svgo@3', 'css-select', '^7.0.0'],
+    ['svgo@3', 'css-what', '^8.1.0'],
+  ])('vue-dev 的 npm 与 pnpm 均限制 %s > %s 在 %s 范围内', (parent, dependency, allowed) => {
+    const read = (file: string) => fs.readFileSync(path.join(repoRoot, 'template-vue-dev', file), 'utf8')
+    const npm = JSON.parse(read('package.json')).overrides?.[parent]?.[dependency]
+    const pnpm = parse(read('pnpm-workspace.yaml')).overrides?.[`${parent}>${dependency}`]
+
+    expect(subset(npm ?? '*', allowed)).toBe(true)
+    expect(pnpm).toBe(npm)
   })
 
   /**
@@ -301,17 +291,13 @@ describe('模板注册表', () => {
    * 一条钉住「不许再把 trustPolicy 加回来」，一条钉住「关规则那段不许被删」，
    * 少了任何一条，`pnpm install` 与 `pnpm lint` 之中就会有一个退 1。
    */
-  it('template-vue-dev 的 pnpm-workspace.yaml 不设 trustPolicy（会让 pnpm install 退 1）', () => {
+  // 上游的两份排除名单绑定具体版本，复制到模板后很快就会过期。
+  it.each(['trustPolicy', 'minimumReleaseAgeExclude', 'trustPolicyExclude'])('template-vue-dev 的 pnpm-workspace.yaml 不设 %s', (field) => {
     const content = fs.readFileSync(
       path.join(repoRoot, 'template-vue-dev', 'pnpm-workspace.yaml'),
       'utf-8',
     )
-    expect(content, 'trustPolicy: no-downgrade 会让这个模板 ERR_PNPM_TRUST_DOWNGRADE 退 1')
-      .not
-      .toMatch(/^trustPolicy:/m)
-    // 放行 @parcel/watcher 仍然是必需的，别在删 trustPolicy 时把它一起删了
-    expect(content, '没放行 @parcel/watcher，pnpm 11 会报 ERR_PNPM_IGNORED_BUILDS')
-      .toMatch(/^\s+'@parcel\/watcher':/m)
+    expect(parse(content)).not.toHaveProperty(field)
   })
 
   it('template-vue-dev 的 eslint 配置关掉了 pnpm/yaml-enforce-settings', () => {
@@ -354,11 +340,18 @@ describe('模板注册表', () => {
       .filter(rows => rows[0]?.includes(header))
 
     expect(tables).toHaveLength(2)
-    const listed = tables.flatMap(([head, , ...rows]) => {
+    const listed = tables.map(([head, , ...rows]) => {
       const column = head!.indexOf(header)
       return rows.flatMap(row => Array.from((row[column] ?? '').matchAll(/`([^`]+)`/g), m => m[1]))
     })
-    expect(listed.sort()).toEqual([...TEMPLATES].sort())
+    expect(listed[0].sort()).toEqual([...builtinTemplates].sort())
+    expect(listed[1].sort()).toEqual(['custom-create-vue', 'custom-nuxt', 'custom-vike-vue'])
+  })
+
+  it('帮助分组中的两套名单各自完整', () => {
+    const [builtin, external] = stripAnsi(HELP_MESSAGE).split('内置模板:')[1].split('外部脚手架:')
+    expect(builtin.trim().split(/\s+/).sort()).toEqual([...builtinTemplates].sort())
+    expect(external.trim().split(/\s+/).sort()).toEqual(['custom-create-vue', 'custom-nuxt', 'custom-vike-vue'])
   })
 
   // help 里「可用模板」区块的所有词。**按空白切成词、而不是拿 HELP_MESSAGE 做子串匹配**：
@@ -366,6 +359,8 @@ describe('模板注册表', () => {
   // 子串匹配会让「漏掉短的那个」全绿蒙混过去。
   const listed = stripAnsi(HELP_MESSAGE)
     .split('可用模板:')[1]
+    .replace('内置模板:', '')
+    .replace('外部脚手架:', '')
     .split(/\s+/)
     .filter(Boolean)
 
@@ -389,7 +384,7 @@ describe('模板注册表', () => {
 })
 
 /**
- * CTV-17 引入未知参数校验之后，`HELP_MESSAGE` 与 `ARGV_OPTIONS` 脱节的后果变严重了：
+ * CTV-17 引入未知参数校验之后，`HELP_MESSAGE` 与 `CLI_OPTIONS` 脱节的后果变严重了：
  * 帮助里写了但配置里没有 → CLI 会拒绝自己文档宣传的参数；配置里有但帮助里没写 →
  * 用户无从知道它存在。两个方向都钉住。
  */
@@ -402,7 +397,7 @@ describe('参数清单与帮助信息', () => {
       .match(/--?[a-z][\w-]*/gi) ?? [],
   )].map(flag => flag.replace(/^--?/, ''))
 
-  const known = collectKnownFlags(ARGV_OPTIONS)
+  const known = CLI_OPTIONS.flatMap(o => o.short ? [o.name, o.short] : [o.name])
 
   it('帮助里能抓到参数，正则没有失灵', () => {
     expect(documented.length).toBeGreaterThanOrEqual(5)
@@ -410,15 +405,61 @@ describe('参数清单与帮助信息', () => {
 
   it('帮助里写的每个参数都是 CLI 真正接受的', () => {
     for (const flag of documented) {
-      expect(known, `HELP_MESSAGE 写了 --${flag}，但 ARGV_OPTIONS 没声明——CLI 会拒绝它`)
+      expect(known, `HELP_MESSAGE 写了 --${flag}，但 CLI_OPTIONS 没声明——CLI 会拒绝它`)
         .toContain(flag)
     }
   })
 
   it('cLI 接受的每个参数在帮助里都有交代', () => {
     for (const flag of known) {
-      expect(documented, `ARGV_OPTIONS 声明了 ${flag}，但 HELP_MESSAGE 没写`)
+      expect(documented, `CLI_OPTIONS 声明了 ${flag}，但 HELP_MESSAGE 没写`)
         .toContain(flag)
     }
   })
+})
+
+describe('工作室品牌', () => {
+  const repo = 'https://github.com/HuberyYang-Studio/create-todo-vue'
+  it('npm 元数据与终端指向工作室', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
+    expect(pkg.name).toBe('@huberyyang/create-todo-vue')
+    expect(pkg.homepage).toBe(repo)
+    expect(pkg.repository.url).toBe(`git+${repo}.git`)
+    expect(pkg.bugs.url).toBe(`${repo}/issues`)
+    expect(REPO_URL).toBe(repo)
+  })
+  it.each(['README.md', 'README.zh-CN.md'])('%s 的品牌、封面和演示地址正确', (filename) => {
+    const doc = fs.readFileSync(path.join(repoRoot, filename), 'utf8')
+    expect(doc).not.toContain('HuberyYang-Space')
+    expect(doc).toContain(`${repo}/actions/workflows/ci.yml`)
+    expect(doc).toContain('https://github.com/Hub-yang/my-vue-dev-template')
+    for (const file of ['media/cover.png', 'media/cover-small.png', 'assets/demo.gif']) {
+      expect(doc).toContain(`https://raw.githubusercontent.com/HuberyYang-Studio/create-todo-vue/main/.github/${file}`)
+      expect(fs.statSync(path.join(repoRoot, '.github', file)).size).toBeGreaterThan(0)
+    }
+  })
+})
+
+it('vue-dev 焦点随主题变化，覆盖链接、按钮和 Prism 的键盘滚动区域', () => {
+  const css = fs.readFileSync(path.join(repoRoot, 'template-vue-dev/src/styles/main.scss'), 'utf8')
+  expect(css).toMatch(/html\s*\{[^{}]*--focus-ring-color:\s*#0f172a;/i)
+  expect(css).toMatch(/&\.dark\s*\{[^{}]*--focus-ring-color:\s*#5eead4;/i)
+  const focus = css.match(/:where\(a, button, pre\[tabindex\]\):focus-visible\s*\{([^}]+)\}/)?.[1]
+  expect(focus).toContain('outline: 3px solid var(--focus-ring-color)')
+  expect(focus).toContain('outline-offset: 4px')
+})
+
+it('页脚 GitHub 遮罩只应用于链接内的装饰图标', () => {
+  const footer = fs.readFileSync(path.join(repoRoot, 'template-vue-dev/src/components/BaseFooter.vue'), 'utf8')
+  const link = footer.match(/<a\s([^>]+)>\s*<span\s([^>]+)\/>\s*<\/a>/)
+  expect(link?.[1]).not.toContain('i-carbon')
+  expect(link?.[2]).toContain('i-carbon:logo-github')
+  expect(link?.[2]).toContain('aria-hidden="true"')
+})
+
+it('强制颜色模式只让页脚图标按系统文字色绘制遮罩', () => {
+  const css = fs.readFileSync(path.join(repoRoot, 'template-vue-dev/src/styles/main.scss'), 'utf8')
+  const icons = css.match(/@media \(forced-colors: active\)\s*\{\s*\[icon-btn\] > span\s*\{([^}]+)\}/)?.[1]
+  expect(icons).toContain('forced-color-adjust: none')
+  expect(icons).toContain('color: CanvasText')
 })

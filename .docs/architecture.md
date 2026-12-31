@@ -15,26 +15,27 @@
 
 **bin-only，没有 library API**——`package.json` 里没有 `main`/`exports`/`types` 字段，唯一对外接口是 `bin.create-todo-vue`。
 
-做的事：交互式选模板 → 把仓库内置的 `template-*` 目录整个拷到目标目录 → 改写 `package.json` 的 `name` 和 `index.html` 的 `<title>` → 可选立即装依赖。
-
+内置模板完成交互后暂存、校验、写入，再按需初始化 Git 和安装依赖。外部脚手架独立转交，见[第一轮创建安全设计](./specs/2026-12-29-safe-scaffolding.md)。
 
 ## 模块与链路
 
-**入口链路**：`bin/index.js` 只有一行 `import '../dist/index.js'`，`dist/index.js` 是 tsdown 打包 `src/index.ts` 的产物。
+**入口链路**。`bin/index.js` 调用 `dist/index.js` 的 `runCli()`。入口源文件 `src/index.ts` 还导出 `main()` 供测试调用。
 
-**`src/index.ts` 导出 `main()` 与 `runCli()`，不再顶层自执行**（CTV-15 改的，`bin/index.js` 显式调用 `runCli()`）。这跟 `@huberyyang/todo-scripts` 的结构一致，好处是这个文件**可以被测试导入**——`tests/entry.test.ts` 就直接调 `main()`。守住这条不变量的是 E2E 而不是 `entry.test.ts`：实测把顶层 `main()` 加回去，`entry.test.ts` 仍全绿（首次 import 时自执行已经发生，而那条用例只断言导出类型），E2E 才会红 2 条。
+1. `args.ts` 使用 Node 内置 `parseArgs` 的 token 检查重复、冲突、未知参数与值类型，保留位置参数原文。帮助和版本优先。
+2. 显式包名在开框前按 npm 新包规则校验。`main()` 读取目录、推导包名并只读检查目标，再选模板。`planTemplate()` 让外部脚手架只接收不存在的路径或真正的空目录，合法但无效的选项集中提示一次。内置模板依次处理目录选择、必要的包名追问与安装确认。`vue-dev` 使用模板自己的 engines，低版本显式安装在写入前失败。
+3. 交互与位置参数共用 `hasTargetName`，只用 trim 判断空白，传递原文。目录和包名分别处理。`target.ts` 保留目录限定符语义，遇到 `..` 逐段核实，macOS 的 /tmp、/var 只允许向下访问，Windows 拒绝设备、保留名及歧义路径。首次检查与写入或转交前的复查共用解析逻辑，核对父目录、符号链接和受保护目录。以目录身份和递归元数据摘要比对等待前后的变化，不读取文件正文，不遍历保留的 `.git`。这项检查无法锁住其他进程。
+4. `transaction.ts` 在最近已有父目录内建立私有工作目录，调用 `scaffoldTemplate()` 写入 `new/`。追加按最终文件名递归预检，冲突时只允许取消或明确重建。重建先将原件移动到 `backup/`，保留目标目录本身和顶层 `.git`。移动前和清理备份前逐项复核元数据，写入及恢复时检查目录身份。新增文件排他写入。文件或目录创建成功后先登记撤销，再读取身份。失败时逆序撤销，只删除本次未被改写的文件与空目录。若无法确认身份，保留该项并继续撤销其他项，报告恢复未完成及现场路径。强杀或断电没有自动恢复保证。
+5. 提交成功后先处理 Git，再执行安装。Git 失败只警告，安装失败保留项目并透传退出码。新初始化的 vue-dev 仓库在确认元数据归属后写入一次性授权，具体接入约束见[模板说明](./templates.md)。这两步均在回滚范围之外。
 
-`main()` 顺序编号成 5 步（取项目名 → 处理已存在的目标 → 取包名 → 选框架/预设 → 问是否装依赖），CTV-15 已把纯决策抽进 `plan.ts`、副作用抽进 `scaffold.ts`。
+**文件系统异常（CTV-83）**。`fs-errors.ts` 按系统调用和七个常见错误码提供原因、路径与建议。普通错误路径只在展示时缩略，保留两端并转义控制字符。缺少系统调用、未分类错误（包括 ENOENT）仍保留诊断。不要匹配英文错误消息。
 
-**`git init` 不占编号**（CTV-22）：它排在 `scaffoldTemplate()` 之后、第 5 步之前，是「创建项目」的收尾动作。**位置要紧**——装依赖失败那一支会直接 `return status`，挪到它后面会让「装依赖失败但项目已经建好了」的路径整个跳过 git init。先用 `findGitDir(root)` 向上找 `.git`，找到就只打一句提示不建（避免嵌套仓库；`emptyDir()` 刻意保留 `.git`，所以 `--overwrite` 一个已有仓库的目录之后也会命中这一支）。**失败只 warn、不改退出码**——这跟 install 失败刻意不同：那边透传退出码是因为装依赖本身就是用户诉求（CTV-39），而 git init 是附加动作，让它把一次成功的创建变成失败是撒谎。`custom-*` 那条路径不做 git init（目录不归我们管）。
+事务层负责区分未写入、已撤销、未能完全恢复。恢复失败时列出原始原因、各项恢复错误与完整工作目录，保留现场。临时目录清理失败只警告，不覆盖原结果。`TransactionError` 保留主因和撤销顺序中的全部异常。收框后按阶段输出未知异常的栈，相同对象只输出一次。已识别的文件系统错误和业务错误保留可读提示。路径经 `displayPath` 转义控制字符、双向控制符和行分隔符，只影响展示。恢复目录永不截短。路径含控制字符时仅提示进入目录，不生成切换命令。
 
 **开框用 `terminal.open()`、收尾用 `terminal.close()`，不要直接调 `prompts.intro/outro`**——绕过去就等于把状态机架空（CTV-34）。
 
-**7 个提问点全部包在 `ask()` 里**（CTV-31），每处都要传「这一步在问什么」和「非交互下该改用哪个参数」。加新提问点时别忘了这一层，漏掉的那个会退回「画半截菜单然后静默死掉」。
+**所有提问都包在 `ask()` 里**，包括追加冲突后的确认。每处传入问题和非交互替代参数，避免输入结束时留下半截菜单。
 
-**包名的解析刻意排在第 2 步（破坏性操作）之前**，而提问仍留在第 3 步。理由是校验必须先于副作用：放到第 3 步再判的话，`--overwrite` 会先把目标目录清空，然后才告诉用户 `--package-name` 写错了。E2E 有一条专门的次序守卫钉着这一点。
-
-**`src/help.ts`（CTV-16）** 只干一件事：把 `FRAMEWORKS` 渲染成 help 里「可用模板」那一块。**它不 import `constants`**——反过来 `constants` 要 import 它来拼 `HELP_MESSAGE`，两边互相 import 就成了循环依赖，所以数据一律靠参数传进来。
+**`src/help.ts`（CTV-16）** 只干一件事：把 `FRAMEWORKS` 渲染成帮助中的内置模板和外部脚手架两组清单。**它不 import `constants`**——反过来 `constants` 要 import 它来拼 `HELP_MESSAGE`，两边互相 import 就成了循环依赖，所以数据一律靠参数传进来。
 
 排版是确定性算法（列宽 = 最长模板名 + 2、按 80 列折行、按框架分组上色），**刻意不复刻旧版的手工对齐**：旧版第一块列宽 14、custom 块 21，折行位置也是手挑的，复刻那些等于把随意决定重新编码成数据。
 
@@ -47,7 +48,7 @@
 - **`close()` 必须幂等**。`finally` 会无条件调它，而成功路径自己已经调过了；不幂等就会打出两个 `└`。
 - **`cancel()` 要调 `markClosed()` 认领**——它自己打了 `└  操作已取消`，不认领的话 `finally` 会再补一条。
 - **`restoreCursor()` 只在开过框之后才写**。做本条目时真踩过：无条件写会让 `$(create-todo-vue --version)` 从 5 个字节变成 12 个，版本号后面挂着 `ESC[?25h`。光标是被框里的 prompt 隐藏的，没开过框的路径没人动过它。
-- **`src/` 里不许出现 `process.exit()`**——CTV-39 之后一个都没有了，只剩 `process.exitCode`。它会跳过 `finally`，兜底就形同虚设；仓库另有一条旧教训是它会截断没冲刷完的 stdout。转交上游那处是 `return status ?? EXIT_OK`，`utils.ts` 的 `run()` 是 `return status ?? 1`。
+- **`src/` 里不许出现 `process.exit()`**——CTV-39 之后一个都没有了，只剩 `process.exitCode`。它会跳过 `finally`，兜底就形同虚设；仓库另有一条旧教训是它会截断没冲刷完的 stdout。外部转交和安装共用 `run()`，启动失败、信号终止或空状态返回 1，正常退出时原样返回数字状态。
 - **失败也要把退出码原样带出来**（CTV-39）。`install()` 返回包管理器的退出码，`main()` 直接 `return status`。压成 1 会让调用方分不清「装不上」和「参数写错」，而且透传是**既有行为**（实测退 7 原样出去）。「把 `run()` 改成抛异常」是最省事的写法，也正是会弄丢它的写法。
 
 **`src/banner.ts`（CTV-49）** 打 `main()` 开头那几行字：ANSI Shadow 渲染的 `TODO-VUE` 渐变字标，底下一行 `v1.10.0 - HuberyYang`。观感与 `@huberyyang/todo-scripts` 刻意一致（同字体、同渐变色、同尾行格式），两个工具摆在一起像一家出的。
@@ -72,9 +73,11 @@
 
 **渐变着色没有自动化守卫。** gradient-string 底下是 chalk，chalk 在非 TTY 下 level 为 0，`gradient(...).multiline(x)` 原样返回 x——测试进程里永远量不出颜色，拿 `FORCE_COLOR` 硬撑等于在测 chalk。配色只能在真实终端里看。
 
-**`src/interactive.ts`（CTV-31）** 是 `src/` 里唯一碰 `process.stdin` 事件的地方。它导出 `ask(prompt, step, hint, stdin?)` 与 `NonInteractiveError`，职责只有一件：**不让一个永远等不到输入的 prompt 无声无息地拖死进程**。
+**`src/interactive.ts`（CTV-31、100）** 集中处理标准输入。项目名和包名通过 `askText()` 提问，其余提问直接用 `ask()`。
 
-做法是 `Promise.race([prompt, stdin 抵达 EOF])`，EOF 赢就抛 `NonInteractiveError`，由 `runCli()` 分流出来打人话、不打调用栈。几条实测出来的约束，改之前先看：
+普通终端中的 readline 会将 U+2028、U+2029 当成换行，丢弃路径前缀。只在输出时转义也会使窄屏排版宽度不准。文本提问在进入 readline 前转义这两个字符、双向控制符及 C1，校验和提交时还原。只解码本次输入产生的完整标记，保留字面反斜杠，残缺标记须修正。退出提问时断开临时输入流、恢复终端模式。
+
+`ask()` 通过 `Promise.race([prompt, stdin 抵达 EOF])` 等待输入，EOF 赢就抛 `NonInteractiveError`，由 `runCli()` 分流出来打人话、不打调用栈。几条实测出来的约束，改之前先看：
 
 - **判据不能用 `process.stdin.isTTY`**（条目原文是这么写的，已证伪）：管道也不是 TTY——`stdio:'pipe'`、shell 的 `echo x |`、`stdio:'inherit'` 下 `isTTY` 一律是 `undefined`。按它判会打红 E2E 里 4 条靠管道喂按键的用例，也会误伤真实的 `echo | cli`。
 - **'end' 和 'close' 两个事件都要听**。实测：`end()` 发 `['end','close']`，而 `destroy()` 只发 `['close']`、`destroy(err)` 发 `['error','close']`——后两种（stdin 被关掉、读 stdin 报 EIO）同样永远给不出输入。这条是**变异测试逼出来的**，只听 'end' 一度全绿存活。
@@ -86,26 +89,24 @@
 - `FRAMEWORKS`：两层树，`Framework`（vanilla / vue / lit，共 3 个）→ `variants: FrameworkVariant[]`。`custom-*` 不是顶层框架，它们是 vue 底下的转交变体（曾经还有两个 vitesse，CTV-47 已删）。每个节点自带 picocolors 的 `color` 函数，终端标题由 `getLabel()` 渲染。
   - `getLabel()` 的 `link` 渲染成**下划线的裸 URL、不带括号**，跟在 `display` 后面。带 `link` 的目前是 `custom-nuxt` / `custom-vike-vue` / `vue-dev`（CTV-58）。
   - **`↗` 是写在 `display` 里的约定符号，专表「转交给上游脚手架」**，所以只挂在 `custom-*` 上；`vue-dev` 虽然也亮出上游仓库，但它是内置模板，**不加这个箭头**。加了会让人以为选它会联网转交。
-  - 选项那一行末尾带括号的那截是 clack 的 `hint`，内容是**转交命令**、且只在选中时显示，与 `link` 无关。
+  - 选项那一行末尾带括号的那截是 clack 的 `hint`，外部项展示转交命令，内置 Vue 项展示适用场景，选中时显示，与 `link` 无关。
 - `TEMPLATES`：从 `FRAMEWORKS` 派生（flatMap 出所有 variant 名），用于校验 `-t` 传进来的值。
-- `HELP_MESSAGE`：「参数」那一块仍是手写的（有 `ARGV_OPTIONS ↔ HELP_MESSAGE` 双向断言盯着）；**「可用模板」那一块已由 `FRAMEWORKS` 派生**（CTV-16），渲染在 `src/help.ts`。
+- `src/options.ts` 的 `CLI_OPTIONS` 定义参数、别名、解析结果字段、类型、否定形式及说明。每次解析都派生新对象，未声明的短别名要省略整个 short 属性。帮助中的参数表由此渲染，双语 README 由人工维护，测试独立核对选项和占位符。模板清单从 `FRAMEWORKS` 派生。
 - `RENAME_FILES`：拷贝时的文件名映射，目前只有 `_gitignore` → `.gitignore`。
 
 **七个内置模板各带一份占位 `README.md`，内容就是模板名**（`# vue-ts`），CTV-25 定的。它**不走任何改写**——`package.json` 的 `name` 与 `index.html` 的 `<title>` 会被改成包名，README 刻意不改，是留给用户的一张白纸。此前只有 vue / vue-ts 有 README 且是 Vite 官方模板的英文原文（讲的是上游模板的事）。钉子有两处：`constants.test.ts` 断言七个模板目录都有 README 且内容恰好是 `# <模板名>`；`scaffold.e2e.test.ts` 用「目录叫 my-app、模板叫 vanilla」的场景断言生成后仍是 `# vanilla`，钉住「不被改写」。
 
-**两条互斥的执行路径**。变体带 `customCommand` 时（`custom-create-vue` / `custom-nuxt` / `custom-vike-vue`），完全不走内置模板：`getFullCustomCommand()` 把指令按包管理器改写后 `spawn.sync` 转交给上游脚手架，然后 `process.exit(status)`。不带 `customCommand` 才走下面的拷贝逻辑。
-
-`getFullCustomCommand()` 把 `npm create` / `npm exec` 前缀重写成当前包管理器的等价形式，五个包管理器各有各的怪癖：bun 用 `bun x create-`、deno 要 `deno run -A npm:create-` 才有权限、pnpm 不支持 `--` 语法、yarn 1.x 在 `create` 里不认 `@latest`。这是本仓库分支最多的纯函数。
+**两条互斥的执行路径**。外部模板的 `customCommand` 由操作类型、包名、固定参数和分隔符选项构成。`src/commands.ts` 统一处理 npm、pnpm、Yarn Classic 和现代 Yarn、Bun、Deno。菜单只显示命令预览。执行时将目录作为独立参数追加，前导短横线加相对路径前缀，传给 cross-spawn 后透传结果。内置模板走文件事务，安装及启动指引与真实安装使用同一组命令生成函数。
 
 **模板目录的解析方式**：`path.resolve(fileURLToPath(import.meta.url), '../..', 'template-<name>')`。它依赖「`dist/index.js` 恰好位于仓库根目录下一层」这个事实——改 `tsdown.config.ts` 的 `outDir` 会让它静默指向错误位置，且不会有任何编译期报错。
 
-**`write()` 的三条特例**：传了 `content` 就直接写；文件名是 `index.html` 时读模板内容、正则替换 `<title>` 后再写；其余走 `copy()`（递归目录拷贝）。`package.json` 被排除在批量拷贝之外，单独读出来改 `name` 再写。
+`scaffoldTemplate()` 按 `planTemplateFiles()` 的动作表复制文件、替换 `index.html` 的标题，最后写入带新名称的 `package.json`。当前只向暂存区生成。
 
 ## 第三方库会就地改写你传进去的对象
 
 **永远不要把模块级常量直接交给第三方库，先确认它会不会改写入参。** 拿不准就传副本（`structuredClone`）。
 
-`mri` 就是这样：它会把 options 对象改得面目全非——`alias` 的值从字符串变成数组、`alias.help` 变成 `[]`、`boolean` 每调用一次就把别名再追加一轮且**无上限增长**（实测 4 次调用从 4 项涨到 13 项，测试进程里涨到 193 项）。CTV-17 把模块级的 `ARGV_OPTIONS` 直接传了进去，紧接着 `collectKnownFlags()` 读到的就是被污染的数据。
+历史上的 `mri` 就是这样：它会把 options 对象改得面目全非——`alias` 的值从字符串变成数组、`alias.help` 变成 `[]`、`boolean` 每调用一次就把别名再追加一轮且**无上限增长**（实测 4 次调用从 4 项涨到 13 项，测试进程里涨到 193 项）。CTV-17 把模块级的 `ARGV_OPTIONS` 直接传了进去，紧接着 `collectKnownFlags()` 读到的就是被污染的数据。
 
 **`Object.freeze` 挡不住这类问题**（已实测，别再试）：第三方库多是 CJS、非严格模式，对冻结对象赋值只会**静默失败**而不抛错；而且浅冻结管不到嵌套的 `alias` 与 `boolean`，它们照样被改。
 
@@ -114,13 +115,10 @@
 推论：**给共享状态写断言时用绝对值，别用「操作前后相等」**。后者在状态已经被同文件其它用例弄脏时会一路绿着骗人。
 
 **这类污染现在有两条钉子盯着**，都在 `tests/entry.test.ts`，期望值一律硬编码（从被测常量派生就退化成恒等式）：
-`ARGV_OPTIONS` 一条（CTV-17 换来的），模板注册表 `FRAMEWORKS` / `RENAME_FILES` 一条（CTV-33 补的）。
+`CLI_OPTIONS` 一条（CTV-17 换来的），模板注册表 `FRAMEWORKS` / `RENAME_FILES` 一条（CTV-33 补的）。
 
-**CTV-33 已把 `src/` 扫过一遍，没有第三处**：第三方库只有 mri / cross-spawn / @clack/prompts / picocolors 四个，
-`FRAMEWORKS` 交给 clack 的两处是 `.map()` 返回**全新对象字面量**，其余常量只流向自有纯函数。加新代码时仍要守这条规则，
-但不必再重扫一遍历史代码。
+CTV-62 移除了 `mri`。`CLI_OPTIONS` 每次派生出新的解析配置。`FRAMEWORKS` 传给 clack 前仍通过 `map()` 构造新对象。
 
 **特别注意派生物挡不住这类污染**：`TEMPLATES` 与 `HELP_MESSAGE` 都在模块加载时求值一次，之后再改 `FRAMEWORKS`
 它们不会跟着变——所以 `constants.test.ts` 那些断言对注册表被改写这件事是瞎的。实测：注入一行
 `FRAMEWORKS[0].variants[0].name = …`，补钉子之前 239 条单测全绿、一条都没红。
-

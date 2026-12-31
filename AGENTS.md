@@ -37,7 +37,7 @@ CTV-01 是「删几行下架模板」，做起来牵出三份清单漂移；CTV-
 4. 排查问题走 `superpowers:systematic-debugging`：先拿证据（日志、失败输出、最小复现），再改。
 5. 收尾走 `superpowers:verification-before-completion`：跑命令、贴真实输出，然后才允许说「完成」或标 ✅。
 
-### 本仓库特有的四条验证标准
+### 本仓库的验证标准
 
 - **表征测试必须用变异证明断言有牙齿**（一次就绿不构成证据）：逐个注入缺陷确认断言转红，
   再还原源码 diff 校验；报告写清捕获数与等价变异判断。证据见 [`.docs/testing.md`](.docs/testing.md)。
@@ -48,14 +48,30 @@ CTV-01 是「删几行下架模板」，做起来牵出三份清单漂移；CTV-
 - **发布产物必须实测，不能拿本地构建代替。** `files` 字段配错、npm 剔除 `.npmrc`/`.gitignore`
   这类问题只在真实 tarball 里暴露。
 
+- **真实执行 Git 暂存和提交的验收脚本，必须先确认工作树、Git 元数据目录及索引均归属于本次创建的独立验收项目。** `core.hooksPath` 只能验证 Hooks 配置，不能证明仓库归属。安装后及提交前必须重新核对，无法确认时中止，不得操作父仓库。
+- **E2E、实包运行与生成项目开发链验收统一采用环境变量白名单。** 不得直接展开 `process.env` 传给验收子进程。Git 目录与配置覆盖变量、Node 启动参数及用户包管理器配置不得隐式继承，联网安装所需能力按场景显式提供。
+
+- **单元测试、集成测试与 E2E 必须分层。** 单元测试允许隔离的文件系统操作，
+  不主动启动 Git、npm、Bash、jq 等真实外部程序。需要真实工具的离线测试
+  放入 `tests/integration/`，需要构建后 CLI 或真实 npm 产物的测试放入
+  `tests/e2e/`。每个测试文件必须恰好由一套配置收录。
+- **集成测试和 E2E 不得联网安装依赖。** 联网安装与工程构建由独立验收
+  脚本及兼容性矩阵负责。缺少必要工具时不得静默跳过。
+- **测试中的 Git 写操作同样需要仓库归属保护。** 使用统一测试辅助函数，
+  写入前核对工作树、元数据和索引。异常仓库场景只能在本次测试拥有的
+  临时目录内构造，并核验受保护仓库没有发生变化。
+
 ## Commands
 
 ```bash
-pnpm build:prod     # typecheck && lint:fix && test && build && test:e2e（发版前置全量门禁）
-pnpm test           # vitest run —— 单测，已排除 tests/e2e/**
-pnpm test:e2e       # 真 fork CLI 到临时目录跑
-pnpm preview        # 构建后在本仓库里真跑一次 CLI
-pnpm release        # build:prod && bumpp --no-verify && npm publish —— 由 Hubery 执行
+pnpm build:prod            # typecheck && lint:fix && test && test:integration && build && test:e2e
+pnpm test                  # 单元测试，不主动启动真实外部工具
+pnpm test:integration      # Git、Husky、CI Shell 等离线集成验证
+pnpm test:e2e              # 构建后在临时目录真实运行 CLI 及 npm 实包
+pnpm preview               # 构建后在本仓库里真跑一次 CLI
+pnpm release:check         # 发布前检查，包含 build:prod
+pnpm release:verify        # 核对 Git 标签、GitHub Release、npm latest 和正式实包
+pnpm release               # release:check && bumpp --no-verify && npm publish，由 Hubery 执行
 # 其余：dev / build / typecheck / lint / lint:fix / taze，以及 test:watch 等 watch 变体
 ```
 
@@ -96,18 +112,18 @@ pnpm release        # build:prod && bumpp --no-verify && npm publish —— 由 
 - **新增提问点必须包在 `ask()` 里**（传「在问什么」与「非交互下改用哪个参数」），漏掉的会退回
   「画半截菜单然后静默死掉」。判据**不能用 `process.stdin.isTTY`**（管道也不是 TTY）；
   `'end'` 和 `'close'` 两个事件都要听。
-- **包名的解析必须排在破坏性操作（处理已存在目标）之前**，校验先于副作用；提问仍留在第 3 步，
-  E2E 有次序守卫钉着。
+- 包名的显式参数校验必须在开框及任何目标写入之前完成。目录推导值可以提前计算，只有确定使用内置模板后才追问包名。所有必要输入必须在写入目标前完成，外部模板不得触发内置模板的包名和安装提问。
 - **`git init` 失败只 warn、不改退出码**，且必须排在 `scaffoldTemplate()` 之后、装依赖之前。
 - **`src/help.ts` 不许 import `constants`**（反向 import 会成循环依赖），数据靠参数传进来。
 - **`banner()` 必须排在 `--version` / `--help` / 参数校验之后、`terminal.open()` 之前**——
   排前面污染 `--version` 输出，排后面字标被打进 clack 的框里，两头都有 E2E 钉着。
 - **改 `BRAND_NAME` 要同时改 `BANNER_MIN_WIDTH` 与字体子集**（`src/assets/ansi-shadow-subset.ts`）：
   阈值低于字标实际宽度会折行，子集漏掉的字母会**安静渲染成空白**，不报错也不变窄。
-- **永远不要把模块级常量直接交给第三方库**，拿不准就传副本（`structuredClone`）。
-  `mri` 会就地改写 options 对象且无上限增长。**`Object.freeze` 挡不住**（已实测，别再试）。
+- 不要将可变的模块级配置对象直接交给可能原地修改参数的第三方库。优先派生新的配置对象，必要时传递副本。历史上 `mri` 曾反复修改参数配置并导致数组无上限增长，现已迁移至 Node.js `parseArgs`，该保护原则继续保留。
 
 ### 模板（`template-*`）
+
+- **`template-vue-dev` 不得恢复无条件执行 `prepare: husky`。** 自动初始化前必须确认仓库归属、初始化授权及已有 Hooks 配置。已有自定义 Hooks、原生钩子、父仓库、worktree 和 submodule 均不得被自动改写。
 
 - **`package.json` 的 `files` 必须写 `template-*/**`**，裸写法会让七个模板一个都发不出去，
   而本地开发看不出来。
@@ -116,8 +132,12 @@ pnpm release        # build:prod && bumpp --no-verify && npm publish —— 由 
 - **`vite` 主版本必须 ≥ 8，TS 模板 SFC 必须带 `lang="ts"`**——少一样都要真装真建才暴露，
   不要补 `pnpm-workspace.yaml` 放行 esbuild 来绕。
 - **模板依赖版本对齐 create-vite 官方、不追 npm 最新**；例外与用法见
-  [`.docs/toolchain.md`](.docs/toolchain.md)。加删内置模板要同步脚本里的 `MIRRORED_TEMPLATES`
-  （`tests/sync-check.test.ts` 钉一致性）。
+  [`.docs/toolchain.md`](.docs/toolchain.md)。
+- **镜像模板生产脚本统一使用 `scripts/lib/mirrored-templates.mjs`
+  导出的 `MIRRORED_TEMPLATES`。** 新增、删除或调整顺序时，同步核对
+  `FRAMEWORKS`、CI 独立回退清单和 `compatibility.yml` 默认矩阵。
+  工作流必须能够在共享模块加载失败时回退完整验证。
+  测试的预期清单必须保持独立，不得直接从被测清单派生。
 - **`template-vue-dev` 不许加回 `trustPolicy`，也不许删掉 `eslint.config.ts` 里关闭
   `pnpm/yaml-enforce-settings` 的那段**——lint 变绿的代价是 install 退 1，两条断言配套钉着。
 - **只镜像 vanilla / vue / lit 三个框架**，其余十几个（react / svelte / solid…）刻意不补，
@@ -129,7 +149,15 @@ pnpm release        # build:prod && bumpp --no-verify && npm publish —— 由 
 - **七个模板各带一份占位 `README.md`（内容恰好是 `# <模板名>`，不走改写），不许有孤儿
   `template-*` 目录**（没登记进 `FRAMEWORKS` 的会被通配发出去），两条都有断言钉着。
 
+- **vue-dev 的 Husky 一次性授权标记必须统一校验和消费。**
+  只接受当前独立仓库内、内容正确且硬链接数量为 1 的普通标记文件。
+  清理前重新核对文件身份，禁止删除异常标记或被替换的标记。
+  手动 `hooks:install` 同样必须保护已有 Hooks 和共享仓库。
+
 ### 发布与工具链
+
+- **CI 变更范围不得依赖按行解析 Git 默认文件名输出。** 必须正确处理中文、空格、特殊字符、删除及跨目录移动。无法确认比较基线或变更范围时执行完整矩阵，保留连续推送累计检查与现有 CI 去重策略。
+- **模板生成成功只能证明 CLI 的生成能力。** 完整发布验收必须从同一份候选实包生成全部七个模板，并通过 npm 和 pnpm 的真实安装与构建。正式发布前须核实当前 SHA 对应的完整验收记录，不得以增量 CI 成功或跳过的任务代替。
 
 - **`pnpm-workspace.yaml` 里那三条 eslint-plugin-pnpm 强制的设置不能删**（缺一条 `pnpm lint` 退 1），
   且受 `yaml/sort-keys` 约束，改完跑 `pnpm lint:fix` 让它排。**`.npmrc` 已删除不要加回来。**
@@ -142,12 +170,15 @@ pnpm release        # build:prod && bumpp --no-verify && npm publish —— 由 
 - **不要复活 `.github/renovate.json5`**——它从未生效，且配置本身就是坏的。
 - **`release` 脚本里的 `bumpp --no-verify` 不要拿掉**：那个版本号提交会触发 `pre-commit`，把
   `build:prod` 十几秒前刚跑完的 typecheck + lint:fix + test 原样重跑（实测 8.1s），而 diff 只有
-  一个版本号字段。**日常提交的 `pre-commit` 保持全量**——本地与 CI 之间是刻意的跨环境双保险。
+  一个版本号字段。**日常提交的 `pre-commit` 保持全量 typecheck、lint:fix 和单元测试**，
+  不得按暂存文件范围缩减检查。真实外部工具集成测试及 E2E 由
+  `build:prod`、CI 和新版 Release 门禁完整执行，任何一处不得遗漏。
+  保留 `pre-commit` 的显式 `--config` 和 `release` 的 `bumpp --no-verify`。
 - **`ci.yml` 的 push 只盯 `dev`，不要把 `main` 加回去**，job 上跳过 `chore: release v*` 的 `if`
   同理：历史零 merge commit，到达 `main` 的树都已在**同一个 SHA** 下检查过，加回去等于每个提交
   白跑两轮（v1.10.0 那棵树实测跑了三轮）。发版那棵树由 `release.yml` 的 tag 门禁接住。
   **`concurrency` 替代不了**——三种 `github.ref` 分不进同一组。
-- **仓库已迁到组织 `HuberyYang-Space`**，`package.json` 的 `homepage`/`repository`/`bugs`、README
+- **仓库已迁到组织 `HuberyYang-Studio`**，`package.json` 的 `homepage`/`repository`/`bugs`、README
   徽章、`src/constants` 的 `REPO_URL` 都要指向它，**不要写回个人账号 `Hub-yang`**（旧路径只是
   重定向）。但 `my-vue-dev-template` 仍在个人账号下，提到它的地方不要一起改。
 - **改 `tsdown.config.ts` 的 `outDir` 会让模板目录解析静默指向错误位置**，且无编译期报错。

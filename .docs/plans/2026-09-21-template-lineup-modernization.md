@@ -446,4 +446,4 @@ Expected: 全绿。然后走 `$commit` skill，message 形如
       并在 [`.docs/timeline.md`](../timeline.md) 补一行（写清实测证据，不是「做完了」）。
 - [ ] 把三条契约是否真的进了 `AGENTS.md` 复核一遍，且 `wc -c AGENTS.md` ≤ 12288。
 - [ ] **版本号交给 Hubery 定**：CTV-47 是 breaking change，major 还是 minor 由改动性质定。
-      Claude 到发版这一步停手。
+      发版由 Hubery 亲自执行。
