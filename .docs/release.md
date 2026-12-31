@@ -60,6 +60,8 @@ npm create @huberyyang/todo-vue@VERSION -- npm-app -t vue-ts --no-immediate
 pnpm create @huberyyang/todo-vue@VERSION pnpm-app -t vue-ts --no-immediate
 ```
 
+若上传已受理但公开源还查不到精确版本，或标签工作流仍在运行，先等待并复跑 `pnpm release:verify`。不要重新发版。核对 pnpm 入口时保留精确版本号。pnpm 11 的[默认新版本等待期](https://pnpm.io/settings/dependency-resolution#minimumreleaseage)为 24 小时，期间省略版本号或写 `@latest` 都可能运行旧版，见 [v2.0.0 实测](./plans/2026-12-31-v2-release.md)。
+
 本地构建及实包测试检查当前工作区，CI 对应具体 SHA，线上验收对应发布版本。录制脚本使用本地构建演示交互，不能替代上述真实入口。
 
 > `changelogithub.config.ts` 额外配置了 `refactor`、`docs` 和 `build`，对应 Refactors、Documentation 和 Build，v1.12.0 已包含 Documentation。发版后按实际提交核对分类及正文。

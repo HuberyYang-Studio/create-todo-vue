@@ -12,6 +12,8 @@ create-todo-vue 每日实测流水：哪天做了什么、实测到了什么、�
 
 | 日期 | 版本 / 事件 | 记录 |
 |:--|:--|:--|
+| 2026-12-31 | **v2.0.0 发布与评审收尾** | 标签 `v2.0.0` 和 npm `gitHead` 均指向 `f5822d2`，npm latest 为 `2.0.0`。[GitHub Release](https://github.com/HuberyYang-Studio/create-todo-vue/releases/tag/v2.0.0) 已公开，[发布工作流](https://github.com/HuberyYang-Studio/create-todo-vue/actions/runs/52893377046) 首次运行 13/13 通过。CI 包与 npm 正式包逐字节一致。指定版本的 npm、pnpm 创建入口通过，`dev` 已快进并推送至发布提交。CTV-68、69 验收完成，见[发布记录及 pnpm 选版说明](./plans/2026-12-31-v2-release.md)。 |
+| 2026-12-31 | 候选提交 `9f22f19` | [完整 CI](https://github.com/HuberyYang-Studio/create-todo-vue/actions/runs/52887091141) 首次运行 13/13 通过。`main` 快进并推送，在与 `dev` 同步的干净工作区执行 `pnpm release:check` 通过，保存 121 个文件的候选摘要。 |
 | 2026-12-31 | CTV-67、69 托管 CI | 根依赖修复 `a70ad72` 随 `dev` 快进推送。[CI #74](https://github.com/HuberyYang-Studio/create-todo-vue/actions/runs/52885885748) 第 1 次尝试 13/13 通过。用 `gh api` 读取该 SHA 的运行及本次尝试的任务，按 `scripts/release.ts` 的 `checkCI` 校验通过。Linux 基础检查通过 765 项，3 项 macOS 专属系统软链接测试在本地通过。Linux 三档与 Windows 一档各生成 7 个模板，npm、pnpm 镜像构建 12/12，vue-dev 开发链 4/4。CI 实包 SHA-256 与[本地验收包](./plans/2026-12-31-root-audit.md)一致，121 个文件内容与权限相同。远端 `main` 仍在 `f78369e`，未发版。 |
 | 2026-12-31 | CTV-105 根依赖复核 | `pnpm audit --json` 从 59 条降至 0 条。核对实包中的两个运行时依赖，10 个变异均被拦截。`pnpm build:prod` 通过 403 项单元、105 项集成和 260 项 E2E，实包双包管理器安装与构建通过 16 组。见[专项验收](./plans/2026-12-31-root-audit.md)。CTV-67、68、69 仍需外部验收。 |
 | 2026-12-31 | 本地提交 `d3acebf` | 在 `main` 提交已验收的 132 个文件变更，父提交 `f78369e`。提交钩子通过，提交树与事先核对的索引一致。该提交不含后续 CTV-105 依赖整改。 |
